@@ -1,6 +1,6 @@
 [package]
 name = "vp9dec"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 description = "A from-scratch, clean-room VP9 video decoder (Rust, zero dependency crates)"
 license = "MIT"
@@ -9,7 +9,7 @@ documentation = "https://docs.rs/vp9dec"
 readme = "README.md"
 keywords = ["vp9", "video", "codec", "decoder", "webm"]
 categories = ["multimedia::video", "multimedia::encoding"]
-exclude = [".claude", "CLAUDE.md"]
+exclude = [".agents", ".claude", "CLAUDE.md"]
 
 [dependencies]
 
