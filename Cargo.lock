@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "vp9dec"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "vp9dec",
 ]

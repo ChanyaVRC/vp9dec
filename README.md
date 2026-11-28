@@ -2,7 +2,7 @@
 
 A fully from-scratch VP9 video decoder (Rust, zero dependency crates).
 
-Current release: **v0.1.2** — [crates.io](https://crates.io/crates/vp9dec) · [GitHub](https://github.com/ChanyaVRC/vp9dec) · [API docs (rustdoc)](https://chanyavrc.github.io/vp9dec/)
+Current release: **v0.2.0** — [crates.io](https://crates.io/crates/vp9dec) · [GitHub](https://github.com/ChanyaVRC/vp9dec) · [API docs (rustdoc)](https://chanyavrc.github.io/vp9dec/)
 
 ## Purpose
 
@@ -18,13 +18,31 @@ https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-
 (Google, February 22, 2017 edition). No existing OSS implementation (libvpx etc.) source code
 is consulted (clean-room implementation).
 
+## What's new in v0.2.0
+
+- **4.36x throughput speedup**: 64-bit buffered bool decoder, direct-to-plane AVX2 inter
+  prediction (`madd_epi16` + full-pel/1D fast paths), MI-level loop-filter dispatch with
+  sliding-sum wide filters, EOB-aware IDCT, fast token/DC-only decode, skip-inter fast paths,
+  and a persistent pure-`std` worker thread pool.
+- **46–50% lower peak heap**: compacted `MiInfo` (96B → 24B), packed `u8` 8-bit DPB storage
+  with direct AVX2 widening, zero-copy direct-write tile-column workers, lazy `Counts`/scratch
+  allocation, and smart frame-buffer pooling with down-resize pruning.
+- **Soundness & API hardening**: fixed `MaybeUninit` UB, hardened `ThreadPool`/wavefront
+  concurrency with documented `unsafe` invariants, added `Display`/`std::error::Error` for
+  errors, and eliminated production `.unwrap()` calls.
+- **Full-codebase review fixes (V-1..V-10)**: configurable pre-allocation `DecoderLimits` /
+  `Decoder::with_limits`, default `pub(crate)` internal visibility with `test-support`
+  soundness gating, spec-legal (§9.2.3) trailing zero padding, deferred persistent-state
+  commits on error, and graceful sequential fallback if worker thread spawning fails.
+
 ## Current architecture
 
 ### Public API
 
 - `Decoder`: a stateful decoder for one VP9 stream (VP9 carries reference frames, probability
   tables, and other state across frames -- see the doc comment on `Decoder` in `src/lib.rs` for
-  the full list). `Decoder::new()`, then repeated calls to
+  the full list). `Decoder::new()` (or `Decoder::with_limits(DecoderLimits)` to bound frame
+  dimensions and luma samples before allocation), then repeated calls to
   `Decoder::decode_frame(&mut self, chunk: &[u8]) -> Result<Vec<DecodedFrame>, DecodeError>`,
   one call per container chunk (e.g. one IVF frame), in bitstream/decode order. A chunk may pack
   more than one VP9 frame via the "superframe" mechanism (e.g. a hidden altref frame followed by
@@ -39,16 +57,19 @@ is consulted (clean-room implementation).
 - `FrameDecodeInfo`: read-only per-frame decode statistics (`intra_only`, `frame_is_intra`,
   `reset_frame_context`, `segmentation_enabled`, `seg_features_active`), for observation only --
   no effect on decode behavior.
-- `DecodeError`: `Header`/`CompressedHeader`/`Tile` (wrapping the parse-layer error),
-  `TruncatedFrame`, `MissingReferenceFrame`.
+- `DecodeError`: `Header`/`CompressedHeader`/`Tile` (wrapping the crate-root re-exported
+  `HeaderError`/`CompressedHeaderError`/`TileError` parse-layer errors; `BoolCoderError` is
+  also re-exported), `TruncatedFrame`, `MissingReferenceFrame`. Implements `Display` and
+  `std::error::Error`.
 - `ivf`: the only other public module -- `IvfReader`/`IvfHeader`/`IvfFrame`/`IvfError` for
   reading an IVF container, and `write_ivf(...)` for the inverse.
 
 ### Module map
 
-The decode pipeline in data-flow order. Every module below is `#[doc(hidden)] pub` -- internal,
-exposed only so the pure-std integration tests can reach it -- and its doc-comment cites the
-exact spec sections it implements.
+The decode pipeline in data-flow order. Internal modules are `pub(crate)` by default (a subset
+is exposed as `#[doc(hidden)] pub` strictly under `feature = "test-support"` for the
+integration test suite, plus `bench_timing` for `examples/bench.rs`), and each module's doc
+comment cites the exact spec sections it implements.
 
 - **`bit_reader` / `bool_coder`** -- the plain uncompressed-header bit reader and VP9's
   arithmetic (bool) decoder (the latter drives the compressed header and all tile data).
@@ -57,8 +78,9 @@ exact spec sections it implements.
 - **`tile` + `tile/{mode_info, ref_ctx, mv_pred, residual, parallel}`** -- the tile-decode hub:
   partition/block decode, mode & MV syntax, neighbor contexts, MV prediction, and `residual`
   (per-plane prediction + token decode + reconstruction + the per-frame dequant table).
-  `tile/parallel` decodes a multi-tile-column frame (with exactly one tile row)
-  on one worker thread per tile column, each into column-strip buffers merged back disjointly;
+  `tile/parallel` decodes a multi-tile-column frame (with exactly one tile row) on the
+  persistent pure-`std` `thread_pool` (falling back sequentially if thread spawning fails),
+  writing disjoint tile columns directly into the frame planes with zero strip copies;
   other tilings decode sequentially.
 - **`predict` / `transform` / `quant` / `scan`** -- intra prediction and inter motion
   compensation; the inverse DCT/ADST/WHT transforms; dequantization; coefficient scan orders.
@@ -73,8 +95,9 @@ exact spec sections it implements.
   - `src/simd/loop_filter.rs`: both horizontal and vertical deblocking edges.
   - `src/simd/transform.rs`: `DCT_DCT`, ADST combinations, and lossless 4x4 WHT (`iwht4x4`)
     inverse transforms with fused reconstruction.
-- **`dpb` / `superframe`** -- the 8-slot reference-frame buffer (also serves
-  `show_existing_frame`) and superframe splitting.
+- **`dpb` / `superframe`** -- the 8-slot reference-frame buffer (storing 8-bit references as
+  packed `u8` with direct AVX2 widening; also serves `show_existing_frame`) and superframe
+  splitting.
 - **`common` / `subpel` / `mv_ref_tables` / `prob_tables`** -- shared constant tables (default
   probabilities, decode trees, subpel filters, MV-ref tables) with no decode logic of their own.
 - **`test_support`** (feature-gated) -- encoder-side mirrors of the bit/bool coders, used to
@@ -181,7 +204,7 @@ BT.601 RGB PNG to `target/dump/` (with its own from-scratch, dependency-free PNG
 ## History
 
 [docs/history.md](docs/history.md) is a concise milestone-by-milestone record of how the
-decoder was built (M1 through v0.1.2). Still-relevant design rationale, landmines, and
+decoder was built (M1 through v0.2.0). Still-relevant design rationale, landmines, and
 known gaps are in [docs/implementation-notes.md](docs/implementation-notes.md); the detailed,
 change-by-change history is in the git log.
 
