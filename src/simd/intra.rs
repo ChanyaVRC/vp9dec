@@ -16,10 +16,14 @@ use std::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn store_row_128(row: *mut u16, v: __m128i, is_4: bool) {
-    if is_4 {
-        _mm_storel_epi64(row as *mut __m128i, v);
-    } else {
-        _mm_storeu_si128(row as *mut __m128i, v);
+    // SAFETY: the caller guarantees `row` is valid for 4 (`is_4`) or 8 `u16` writes; the
+    // intrinsics are unaligned stores and AVX2 (hence SSE2) is enabled by `target_feature`.
+    unsafe {
+        if is_4 {
+            _mm_storel_epi64(row as *mut __m128i, v);
+        } else {
+            _mm_storeu_si128(row as *mut __m128i, v);
+        }
     }
 }
 
@@ -30,10 +34,14 @@ unsafe fn store_row_128(row: *mut u16, v: __m128i, is_4: bool) {
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn load_row_128(src: *const u16, is_4: bool) -> __m128i {
-    if is_4 {
-        _mm_loadl_epi64(src as *const __m128i)
-    } else {
-        _mm_loadu_si128(src as *const __m128i)
+    // SAFETY: the caller guarantees `src` is valid for 4 (`is_4`) or 8 `u16` reads; both loads
+    // are unaligned.
+    unsafe {
+        if is_4 {
+            _mm_loadl_epi64(src as *const __m128i)
+        } else {
+            _mm_loadu_si128(src as *const __m128i)
+        }
     }
 }
 
@@ -44,9 +52,13 @@ unsafe fn load_row_128(src: *const u16, is_4: bool) -> __m128i {
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn store_row_256(row: *mut u16, v0: __m256i, v1: __m256i, is_32: bool) {
-    _mm256_storeu_si256(row as *mut __m256i, v0);
-    if is_32 {
-        _mm256_storeu_si256(row.add(16) as *mut __m256i, v1);
+    // SAFETY: the caller guarantees `row` is valid for 16 (32 if `is_32`) `u16` writes; the
+    // stores are unaligned.
+    unsafe {
+        _mm256_storeu_si256(row as *mut __m256i, v0);
+        if is_32 {
+            _mm256_storeu_si256(row.add(16) as *mut __m256i, v1);
+        }
     }
 }
 
@@ -73,21 +85,28 @@ pub unsafe fn intra_pred_fill_avx2(
     if size <= 8 {
         let v = _mm_set1_epi16(val as i16);
         for i in 0..size {
-            store_row_128(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                v,
-                size == 4,
-            );
+            // SAFETY: row `start_y + i`, columns `start_x..start_x + size` are in bounds
+            // (function contract), covering the 4/8-lane store.
+            unsafe {
+                store_row_128(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    v,
+                    size == 4,
+                );
+            }
         }
     } else {
         let v = _mm256_set1_epi16(val as i16);
         for i in 0..size {
-            store_row_256(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                v,
-                v,
-                size == 32,
-            );
+            // SAFETY: as above, for the 16/32-lane store.
+            unsafe {
+                store_row_256(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    v,
+                    v,
+                    size == 32,
+                );
+            }
         }
     }
 }
@@ -115,28 +134,39 @@ pub unsafe fn intra_pred_v_avx2(
 
     let src = above.as_ptr();
     if size <= 8 {
-        let v = load_row_128(src, size == 4);
+        // SAFETY: `above.len() >= size` covers the 4/8-lane load.
+        let v = unsafe { load_row_128(src, size == 4) };
         for i in 0..size {
-            store_row_128(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                v,
-                size == 4,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_128(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    v,
+                    size == 4,
+                );
+            }
         }
     } else {
-        let v0 = _mm256_loadu_si256(src as *const __m256i);
-        let v1 = if size == 32 {
-            _mm256_loadu_si256(src.add(16) as *const __m256i)
-        } else {
-            v0
+        // SAFETY: `above.len() >= size` (16 or 32) covers both unaligned 16-lane loads.
+        let (v0, v1) = unsafe {
+            let v0 = _mm256_loadu_si256(src as *const __m256i);
+            let v1 = if size == 32 {
+                _mm256_loadu_si256(src.add(16) as *const __m256i)
+            } else {
+                v0
+            };
+            (v0, v1)
         };
         for i in 0..size {
-            store_row_256(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                v0,
-                v1,
-                size == 32,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_256(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    v0,
+                    v1,
+                    size == 32,
+                );
+            }
         }
     }
 }
@@ -164,21 +194,27 @@ pub unsafe fn intra_pred_h_avx2(
 
     if size <= 8 {
         for (i, &lv) in left[..size].iter().enumerate() {
-            store_row_128(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                _mm_set1_epi16(lv as i16),
-                size == 4,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_128(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    _mm_set1_epi16(lv as i16),
+                    size == 4,
+                );
+            }
         }
     } else {
         for (i, &lv) in left[..size].iter().enumerate() {
             let v = _mm256_set1_epi16(lv as i16);
-            store_row_256(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                v,
-                v,
-                size == 32,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_256(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    v,
+                    v,
+                    size == 32,
+                );
+            }
         }
     }
 }
@@ -187,30 +223,34 @@ pub unsafe fn intra_pred_h_avx2(
 /// non-negative as `i16`) via pairwise `madd_epi16(., 1)` -> `i32` reduction. Exact for
 /// every 8/10/12-bit VP9 sample (max sum `32 * 4095 = 131_040`, far below `i32::MAX`).
 ///
-/// # Safety
-/// Caller must confirm `avx2_enabled()`, `size` is one of `4, 8, 16, 32`, and
-/// `samples.len() >= size`.
+/// Safe to call from any `avx2` context: the load width is derived from `size`, which is
+/// asserted to be one of `4, 8, 16, 32` with `samples.len() >= size`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sum_u16_avx2(samples: &[u16], size: usize) -> i32 {
-    debug_assert!(samples.len() >= size);
+fn sum_u16_avx2(samples: &[u16], size: usize) -> i32 {
+    assert!(matches!(size, 4 | 8 | 16 | 32) && samples.len() >= size);
     debug_assert!(samples[..size].iter().all(|&v| v <= 4095));
 
     let ptr = samples.as_ptr();
     if size == 4 {
-        let pairs = _mm_madd_epi16(_mm_loadl_epi64(ptr as *const __m128i), _mm_set1_epi16(1));
+        // SAFETY: `samples.len() >= 4` (asserted) covers the 4-lane (64-bit) load.
+        let v = unsafe { _mm_loadl_epi64(ptr as *const __m128i) };
+        let pairs = _mm_madd_epi16(v, _mm_set1_epi16(1));
         return _mm_cvtsi128_si32(_mm_add_epi32(pairs, _mm_srli_si128(pairs, 4)));
     }
     let s128 = if size == 8 {
-        _mm_madd_epi16(_mm_loadu_si128(ptr as *const __m128i), _mm_set1_epi16(1))
+        // SAFETY: `samples.len() >= 8` (asserted) covers the 8-lane load.
+        let v = unsafe { _mm_loadu_si128(ptr as *const __m128i) };
+        _mm_madd_epi16(v, _mm_set1_epi16(1))
     } else {
         let ones = _mm256_set1_epi16(1);
-        let mut pairs = _mm256_madd_epi16(_mm256_loadu_si256(ptr as *const __m256i), ones);
+        // SAFETY: `samples.len() >= size >= 16` (asserted) covers the 16-lane load.
+        let lo = unsafe { _mm256_loadu_si256(ptr as *const __m256i) };
+        let mut pairs = _mm256_madd_epi16(lo, ones);
         if size == 32 {
-            pairs = _mm256_add_epi32(
-                pairs,
-                _mm256_madd_epi16(_mm256_loadu_si256(ptr.add(16) as *const __m256i), ones),
-            );
+            // SAFETY: `samples.len() >= 32` (asserted) covers lanes 16..32.
+            let hi = unsafe { _mm256_loadu_si256(ptr.add(16) as *const __m256i) };
+            pairs = _mm256_add_epi32(pairs, _mm256_madd_epi16(hi, ones));
         }
         _mm_add_epi32(
             _mm256_castsi256_si128(pairs),
@@ -254,7 +294,8 @@ pub unsafe fn intra_pred_dc_avx2(
         }
         (None, None) => 1i32 << (bit_depth - 1),
     };
-    intra_pred_fill_avx2(plane_base, plane_width, start_x, start_y, dc as u16, size);
+    // SAFETY: the destination block is in bounds (function contract) and `size` is 4/8/16/32.
+    unsafe { intra_pred_fill_avx2(plane_base, plane_width, start_x, start_y, dc as u16, size) };
 }
 
 /// AVX2 `TM_PRED` (TrueMotion prediction, spec §8.5.1): writes
@@ -297,32 +338,38 @@ pub unsafe fn intra_pred_tm_avx2(
     if size <= 8 {
         let zero = _mm_setzero_si128();
         let max_v = _mm_set1_epi16(max_val);
-        let diff = _mm_sub_epi16(
-            load_row_128(above.as_ptr(), size == 4),
-            _mm_set1_epi16(top_left as i16),
-        );
+        // SAFETY: `above.len() >= size` covers the 4/8-lane load.
+        let above_v = unsafe { load_row_128(above.as_ptr(), size == 4) };
+        let diff = _mm_sub_epi16(above_v, _mm_set1_epi16(top_left as i16));
         for (i, &lv) in left[..size].iter().enumerate() {
             let sum = _mm_add_epi16(diff, _mm_set1_epi16(lv as i16));
             let clipped = _mm_min_epi16(_mm_max_epi16(sum, zero), max_v);
-            store_row_128(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                clipped,
-                size == 4,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_128(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    clipped,
+                    size == 4,
+                );
+            }
         }
     } else {
         let zero = _mm256_setzero_si256();
         let max_v = _mm256_set1_epi16(max_val);
         let tl = _mm256_set1_epi16(top_left as i16);
-        let diff0 = _mm256_sub_epi16(_mm256_loadu_si256(above.as_ptr() as *const __m256i), tl);
-        let diff1 = if size == 32 {
-            _mm256_sub_epi16(
-                _mm256_loadu_si256(above.as_ptr().add(16) as *const __m256i),
-                tl,
-            )
-        } else {
-            diff0
+        // SAFETY: `above.len() >= size` (16 or 32) covers both unaligned 16-lane loads.
+        let (above0, above1) = unsafe {
+            let p = above.as_ptr();
+            let a0 = _mm256_loadu_si256(p as *const __m256i);
+            let a1 = if size == 32 {
+                _mm256_loadu_si256(p.add(16) as *const __m256i)
+            } else {
+                a0
+            };
+            (a0, a1)
         };
+        let diff0 = _mm256_sub_epi16(above0, tl);
+        let diff1 = _mm256_sub_epi16(above1, tl);
         for (i, &lv) in left[..size].iter().enumerate() {
             let lvec = _mm256_set1_epi16(lv as i16);
             let c0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_add_epi16(diff0, lvec), zero), max_v);
@@ -331,12 +378,15 @@ pub unsafe fn intra_pred_tm_avx2(
             } else {
                 c0
             };
-            store_row_256(
-                plane_base.add((start_y + i) * plane_width + start_x),
-                c0,
-                c1,
-                size == 32,
-            );
+            // SAFETY: destination rows/columns are in bounds (function contract).
+            unsafe {
+                store_row_256(
+                    plane_base.add((start_y + i) * plane_width + start_x),
+                    c0,
+                    c1,
+                    size == 32,
+                );
+            }
         }
     }
 }

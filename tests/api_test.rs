@@ -10,8 +10,8 @@
 
 mod common;
 
-use vp9dec::compressed_header::{parse_compressed_header, FrameContext};
-use vp9dec::header::{parse_uncompressed_header, FrameHeader, FrameType, PersistentState};
+use vp9dec::compressed_header::{FrameContext, parse_compressed_header};
+use vp9dec::header::{FrameHeader, FrameType, PersistentState, parse_uncompressed_header};
 use vp9dec::tile::TileDecoder;
 use vp9dec::{Decoder, Frame};
 

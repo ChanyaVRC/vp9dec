@@ -133,6 +133,13 @@ current state only and stays concise.
   Column workers use non-owning `BorrowedStrip(*mut u16)` / `BorrowedStrip(*mut MiInfo)` views;
   **never** build a full-plane `&[T]` or `&mut [T]` over a `BorrowedStrip` (its inter-row gaps
   overlap sibling workers' columns). Use per-row `[0..width]` slices or raw base pointers.
+- **SIMD `unsafe` is scoped to pointer access.** Under Edition 2024 (`unsafe_op_in_unsafe_fn`) every
+  load/store/`ptr.add` sits in its own `unsafe { }` with a `// SAFETY:` note. Kernels that only
+  touch register values or bounds-checked slices are *safe* `#[target_feature(enable = "avx2")] fn`s
+  (callable without `unsafe` from other `avx2` functions); keep new helpers that way, and only mark
+  a function `unsafe fn` when it takes a raw pointer whose validity the caller must vouch for.
+  Helpers that use SSE2 intrinsics but not AVX2 need `#[target_feature(enable = "sse2")]` too --
+  baseline SSE2 does not make the call safe.
 - **`cargo fmt` is safe tree-wide.** The tree is normalized, so a plain `cargo fmt` touches only
   your change.
 

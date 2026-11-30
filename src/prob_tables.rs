@@ -1574,11 +1574,7 @@ pub fn coefband_8x8plus(c: usize) -> u8 {
     const HEAD: [u8; 21] = [
         0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
     ];
-    if c < HEAD.len() {
-        HEAD[c]
-    } else {
-        5
-    }
+    if c < HEAD.len() { HEAD[c] } else { 5 }
 }
 
 /// `energy_class[ 12 ]` (spec §6.4.24). `TokenCache[ pos ] = energy_class[ token ]`.

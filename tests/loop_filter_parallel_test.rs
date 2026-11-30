@@ -12,11 +12,11 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
+use vp9dec::Decoder;
 use vp9dec::ivf::IvfReader;
 use vp9dec::loop_filter::{
     FORCE_PARALLEL_LOOP_FILTER, FORCE_SEQUENTIAL_LOOP_FILTER, WAVEFRONT_INVOCATIONS,
 };
-use vp9dec::Decoder;
 
 const DISPLAYED_FRAMES_PER_VECTOR: usize = 8;
 

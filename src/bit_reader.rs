@@ -61,11 +61,7 @@ impl<'a> BitReader<'a> {
     pub fn s(&mut self, n: u32) -> i32 {
         let value = self.f(n) as i32;
         let sign = self.f(1);
-        if sign == 1 {
-            -value
-        } else {
-            value
-        }
+        if sign == 1 { -value } else { value }
     }
 
     /// Convenience method that reads f(1) as a bool.

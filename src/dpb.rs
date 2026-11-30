@@ -104,12 +104,11 @@ impl Dpb {
         mut on_evict: impl FnMut(RefFrameData),
     ) {
         for (slot, entry) in self.slots.iter_mut().enumerate() {
-            if (refresh_frame_flags >> slot) & 1 == 1 {
-                if let Some(old) = entry.replace(data.clone()) {
-                    if let Ok(owned) = Arc::try_unwrap(old) {
-                        on_evict(owned);
-                    }
-                }
+            if (refresh_frame_flags >> slot) & 1 == 1
+                && let Some(old) = entry.replace(data.clone())
+                && let Ok(owned) = Arc::try_unwrap(old)
+            {
+                on_evict(owned);
             }
         }
     }

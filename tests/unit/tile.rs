@@ -3,7 +3,7 @@
 use super::*;
 use crate::prob_tables::{BLOCK_4X4, BLOCK_64X64 as B64, KF_UV_MODE_PROBS, KF_Y_MODE_PROBS};
 use crate::unit_test_support::{
-    minimal_compressed_header, minimal_new_frame_header as minimal_header, BoolEncoder,
+    BoolEncoder, minimal_compressed_header, minimal_new_frame_header as minimal_header,
 };
 
 #[test]

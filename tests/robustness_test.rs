@@ -15,6 +15,7 @@
 
 mod common;
 
+use std::assert_matches;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 
@@ -449,20 +450,17 @@ fn prev_segment_ids_stays_consistent_after_failed_resized_frame() {
     let mut d = Decoder::new();
     d.decode_frame(&kf).expect("frame A (64x64 keyframe)");
     let bad_ch = synth_inter_frame(Some((8, 8)), false, &[0x80], &[0]);
-    assert!(matches!(
+    assert_matches!(
         d.decode_frame(&bad_ch),
         Err(DecodeError::CompressedHeader(_))
-    ));
+    );
     let _ = d.decode_frame(&seg_inter);
 
     // Variant 2: Frame B passes compressed header and fails in tile decode.
     let mut d2 = Decoder::new();
     d2.decode_frame(&kf).expect("frame A (64x64 keyframe)");
     let bad_tile = synth_inter_frame(Some((8, 8)), false, &[0], &[0x80]);
-    assert!(matches!(
-        d2.decode_frame(&bad_tile),
-        Err(DecodeError::Tile(_))
-    ));
+    assert_matches!(d2.decode_frame(&bad_tile), Err(DecodeError::Tile(_)));
     let _ = d2.decode_frame(&seg_inter);
 }
 
@@ -587,10 +585,10 @@ fn failed_intra_only_does_not_poison_last_color_config() {
         .expect("initial 4:2:0 keyframe must decode");
 
     let corrupt_444 = synth_profile1_444_intra_only(64, 64, &[0x80], &[0]);
-    assert!(matches!(
+    assert_matches!(
         d.decode_frame(&corrupt_444),
         Err(DecodeError::CompressedHeader(_))
-    ));
+    );
 
     // A subsequent 4:2:0 inter frame must NOT fail with RefFrameFormatMismatch.
     let inter = synth_inter_frame(None, false, &[0], &vec![0u8; n]);

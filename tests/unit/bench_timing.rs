@@ -1,4 +1,4 @@
-use super::{merge_snapshot, reset, snapshot, Stage, STAGE_COUNT};
+use super::{STAGE_COUNT, Stage, merge_snapshot, reset, snapshot};
 
 #[test]
 fn merge_snapshot_adds_worker_counters() {

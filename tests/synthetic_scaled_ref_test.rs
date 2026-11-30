@@ -33,8 +33,8 @@
 mod common;
 
 use common::encoder::{
-    assemble_frame, build_inter_compressed_header, build_inter_header,
-    build_keyframe_compressed_header, build_keyframe_header, encode_tree, header_size, SegSpec,
+    SegSpec, assemble_frame, build_inter_compressed_header, build_inter_header,
+    build_keyframe_compressed_header, build_keyframe_header, encode_tree, header_size,
 };
 use vp9dec::header::{SEG_LVL_REF_FRAME, SEG_LVL_SKIP};
 use vp9dec::prob_tables::{

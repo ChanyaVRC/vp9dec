@@ -513,11 +513,7 @@ fn adst_sb_sh_ops_match_scalar_at_spec_bounds() {
                 for (vi, v) in vals.iter_mut().enumerate() {
                     for (lane, x) in v.iter_mut().enumerate() {
                         *x = if trial == 0 && lane < 2 {
-                            if (lane + vi) % 2 == 0 {
-                                -32768
-                            } else {
-                                32767
-                            }
+                            if (lane + vi) % 2 == 0 { -32768 } else { 32767 }
                         } else {
                             (xorshift32(&mut seed) & 0xFFFF) as i64 - 32768
                         };
@@ -1170,7 +1166,7 @@ fn intra_predict_avx2_matches_scalar_all_modes_sizes_depths() {
     }
     use crate::framebuffer::Plane;
     use crate::prob_tables::{
-        DC_PRED, H_PRED, TM_PRED, TX_16X16, TX_32X32, TX_4X4, TX_8X8, V_PRED,
+        DC_PRED, H_PRED, TM_PRED, TX_4X4, TX_8X8, TX_16X16, TX_32X32, V_PRED,
     };
 
     let modes = [V_PRED, H_PRED, DC_PRED, TM_PRED];

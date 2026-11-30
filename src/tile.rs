@@ -50,9 +50,9 @@ use crate::compressed_header::{CompressedHeader, CompressedHeaderProbs};
 use crate::counts::Counts;
 use crate::dpb::RefFrameData;
 use crate::framebuffer::Plane;
-use crate::header::{self, ColorConfig, NewFrameHeader, SegmentationParams, MAX_SEGMENTS};
+use crate::header::{self, ColorConfig, MAX_SEGMENTS, NewFrameHeader, SegmentationParams};
 use crate::prob_tables::{
-    BLOCK_64X64, BLOCK_8X8, BLOCK_INVALID, B_HEIGHT_LOG2_LOOKUP, B_WIDTH_LOG2_LOOKUP, DC_PRED,
+    B_HEIGHT_LOG2_LOOKUP, B_WIDTH_LOG2_LOOKUP, BLOCK_8X8, BLOCK_64X64, BLOCK_INVALID, DC_PRED,
     KF_PARTITION_PROBS, LAST_FRAME, MI_WIDTH_LOG2_LOOKUP, NUM_8X8_BLOCKS_HIGH_LOOKUP,
     NUM_8X8_BLOCKS_WIDE_LOOKUP, PARTITION_HORZ, PARTITION_NONE, PARTITION_SPLIT, PARTITION_TREE,
     PARTITION_VERT, REF_NONE, SS_SIZE_LOOKUP, SUBSIZE_LOOKUP, TX_4X4,
@@ -493,7 +493,9 @@ impl MiGrid {
         self.rows = rows;
         self.stride = stride;
         self.col0 = col0;
-        self.storage = MiStorage::BorrowedStrip(parent_ptr.add(col0 as usize));
+        // SAFETY: `col0 + cols <= stride` and `parent_ptr` covers `rows * stride` elements
+        // (function contract), so the offset pointer stays inside the allocation.
+        self.storage = MiStorage::BorrowedStrip(unsafe { parent_ptr.add(col0 as usize) });
         self.sub_mvs.clear();
     }
 
@@ -628,9 +630,11 @@ impl MiGrid {
             "MiGrid::get_unchecked out of range"
         );
         // SAFETY: caller guarantees `(row, col - self.col0)` lies inside `[0..self.rows) x [0..self.cols)`.
-        &*self
-            .base_ptr()
-            .add(row as usize * self.stride + (col - self.col0) as usize)
+        unsafe {
+            &*self
+                .base_ptr()
+                .add(row as usize * self.stride + (col - self.col0) as usize)
+        }
     }
 
     #[cfg(test)]
@@ -666,8 +670,10 @@ impl MiGrid {
         for r in 0..bh as usize {
             // SAFETY: caller guarantees each row slice `[c..c + bw]` lies strictly within this
             // grid/strip's disjoint column range `[0..self.cols)` and `row + r < self.rows`.
-            std::slice::from_raw_parts_mut(base.add((row as usize + r) * stride + c), bw)
-                .fill(info);
+            unsafe {
+                std::slice::from_raw_parts_mut(base.add((row as usize + r) * stride + c), bw)
+                    .fill(info);
+            }
         }
     }
 }
@@ -1391,10 +1397,11 @@ impl TileDecoder {
         if is_inter && subsize >= BLOCK_8X8 && eob_total == 0 {
             info.set_skip(true);
         }
-        if is_inter && subsize < BLOCK_8X8 {
-            if let Some(mvs) = block_mvs.as_ref() {
-                info.extra = self.mi_grid.push_sub_mvs(mvs);
-            }
+        if is_inter
+            && subsize < BLOCK_8X8
+            && let Some(mvs) = block_mvs.as_ref()
+        {
+            info.extra = self.mi_grid.push_sub_mvs(mvs);
         }
 
         let bw = NUM_8X8_BLOCKS_WIDE_LOOKUP[subsize as usize] as u32;

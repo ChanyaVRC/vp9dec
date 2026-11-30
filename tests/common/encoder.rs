@@ -437,10 +437,10 @@ pub fn build_inter_compressed_header() -> Vec<u8> {
     enc.write_bool(false, 128); // read_coef_probs
     write_no_update(&mut enc, 3); // read_skip_prob
     write_no_update(&mut enc, 7 * 3); // read_inter_mode_probs
-                                      // interpolation_filter != SWITCHABLE -> read_interp_filter_probs not called
+    // interpolation_filter != SWITCHABLE -> read_interp_filter_probs not called
     write_no_update(&mut enc, 4); // read_is_inter_probs
-                                  // frame_reference_mode(): ref_frame_sign_bias all equal -> compound_reference_allowed ==
-                                  // false -> SINGLE_REFERENCE chosen without reading a single bit.
+    // frame_reference_mode(): ref_frame_sign_bias all equal -> compound_reference_allowed ==
+    // false -> SINGLE_REFERENCE chosen without reading a single bit.
     write_no_update(&mut enc, 5 * 2); // frame_reference_mode_probs: single_ref_prob (comp_mode/comp_ref skipped)
     write_no_update(&mut enc, 4 * 9); // read_y_mode_probs
     write_no_update(&mut enc, 16 * 3); // read_partition_probs

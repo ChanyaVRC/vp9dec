@@ -20,55 +20,58 @@ pub mod bench_timing;
 pub(crate) mod bit_reader;
 pub(crate) mod bool_coder;
 pub(crate) mod common;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod compressed_header;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod compressed_header;
 pub(crate) mod counts;
 pub(crate) mod dpb;
 pub(crate) mod framebuffer;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod header;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod header;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod loop_filter;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod loop_filter;
 pub(crate) mod mv_ref_tables;
 pub(crate) mod predict;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod prob_tables;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod prob_tables;
 pub(crate) mod quant;
 pub(crate) mod scan;
-/// AVX2 SIMD kernels (inter prediction, intra prediction, loop filter, inverse transforms);
-/// x86_64-only, see the hub `src/simd.rs` and its submodules.
-#[cfg(all(target_arch = "x86_64", feature = "test-support"))]
-#[doc(hidden)]
-pub mod simd;
-#[cfg(all(target_arch = "x86_64", not(feature = "test-support")))]
-pub(crate) mod simd;
 pub(crate) mod subpel;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod superframe;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod superframe;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub(crate) mod thread_pool;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub mod tile;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod tile;
 pub(crate) mod transform;
+
+// Internal modules the integration tests reach into: `#[doc(hidden)] pub` under
+// `feature = "test-support"`, `pub(crate)` otherwise.
+cfg_select! {
+    feature = "test-support" => {
+        #[doc(hidden)]
+        pub mod compressed_header;
+        #[doc(hidden)]
+        pub mod header;
+        #[doc(hidden)]
+        pub mod loop_filter;
+        #[doc(hidden)]
+        pub mod prob_tables;
+        #[doc(hidden)]
+        pub mod superframe;
+        #[doc(hidden)]
+        pub mod tile;
+    }
+    _ => {
+        pub(crate) mod compressed_header;
+        pub(crate) mod header;
+        pub(crate) mod loop_filter;
+        pub(crate) mod prob_tables;
+        pub(crate) mod superframe;
+        pub(crate) mod tile;
+    }
+}
+
+// AVX2 SIMD kernels (inter prediction, intra prediction, loop filter, inverse transforms);
+// x86_64-only, see the hub `src/simd.rs` and its submodules.
+cfg_select! {
+    all(target_arch = "x86_64", feature = "test-support") => {
+        #[doc(hidden)]
+        pub mod simd;
+    }
+    target_arch = "x86_64" => {
+        pub(crate) mod simd;
+    }
+    _ => {}
+}
 #[cfg(test)]
 #[path = "../tests/unit/support.rs"]
 mod unit_test_support;
@@ -81,12 +84,12 @@ pub use compressed_header::CompressedHeaderError;
 pub use header::HeaderError;
 pub use tile::TileError;
 
-use compressed_header::{parse_compressed_header, FrameContext, FrameContextStore};
+use compressed_header::{FrameContext, FrameContextStore, parse_compressed_header};
 use counts::{adapt_coef_probs, adapt_noncoef_probs};
 use dpb::{Dpb, RefFrameData};
 use header::{
-    parse_uncompressed_header, ColorConfig, FrameHeader, FrameType, LoopFilterDeltas,
-    PersistentState, SegFeaturePersist,
+    ColorConfig, FrameHeader, FrameType, LoopFilterDeltas, PersistentState, SegFeaturePersist,
+    parse_uncompressed_header,
 };
 use tile::{MiGrid, TileDecoder};
 
@@ -710,8 +713,8 @@ impl Decoder {
         // Prune stale geometries and oversized working-plane capacities after the DPB update.
         let dpb = &self.dpb;
         let (max_y, max_uv) = dpb.max_sb_plane_elems();
-        let max_y = max_y.max(active_geom.0 .1);
-        let max_uv = max_uv.max(active_geom.1 .1);
+        let max_y = max_y.max(active_geom.0.1);
+        let max_uv = max_uv.max(active_geom.1.1);
         self.plane_pool.retain(|p| {
             let g = plane_set_geom(p);
             (g == active_geom || dpb.has_u16_geometry(g))
@@ -877,10 +880,10 @@ impl Decoder {
     /// Stores `mi_grid` as `prev_mi_grid` and recycles the replaced allocation when unshared.
     fn store_and_recycle_mi_grid(&mut self, mut mi_grid: MiGrid) {
         mi_grid.clear_sub_mvs();
-        if let Some(old_grid) = self.prev_mi_grid.replace(Arc::new(mi_grid)) {
-            if let Ok(owned) = Arc::try_unwrap(old_grid) {
-                self.mi_grid_pool = Some(owned);
-            }
+        if let Some(old_grid) = self.prev_mi_grid.replace(Arc::new(mi_grid))
+            && let Ok(owned) = Arc::try_unwrap(old_grid)
+        {
+            self.mi_grid_pool = Some(owned);
         }
     }
 

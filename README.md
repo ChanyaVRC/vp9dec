@@ -11,6 +11,7 @@ official libvpx conformance vectors, with and without AVX2 acceleration.
   no other decoder's source is consulted.
 - **No dependencies.** The crate (`src/`) uses the Rust standard library only. Test tooling uses a
   single self-referential dev-dependency that enables the `test-support` feature.
+- **Modern Rust.** Edition 2024; requires Rust 1.100 or newer (`rust-version = "1.100"`).
 - **Bit-exact.** All 315 MD5-checkable official test vectors decode to exactly the bytes libvpx
   produces.
 

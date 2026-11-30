@@ -9,7 +9,7 @@
 //! profiles exactly as listed in the spec.
 
 use crate::common::clip3;
-use crate::header::{SegmentationParams, SEG_LVL_ALT_Q};
+use crate::header::{SEG_LVL_ALT_Q, SegmentationParams};
 
 /// Spec §8.6.1 `dc_qlookup[ 3 ][ 256 ]`.
 /// The row index is `(BitDepth - 8) >> 1` (8bit->0, 10bit->1, 12bit->2).

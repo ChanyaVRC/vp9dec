@@ -21,8 +21,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use common::md5::{md5, to_hex};
-use vp9dec::ivf::IvfReader;
 use vp9dec::Decoder;
+use vp9dec::ivf::IvfReader;
 
 /// Decodes every IVF chunk in `ivf_path` through one [`Decoder`], MD5-checking each displayed
 /// frame's I420 bytes against the corresponding line of `md5_path`. Returns `Ok(())` iff every

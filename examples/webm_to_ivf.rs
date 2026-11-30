@@ -164,11 +164,7 @@ fn read_vint_value(buf: &[u8], pos: usize, end: usize, ctx: &str) -> (u64, usize
 /// length-descriptor bits cleared). For an 8-byte vint the first byte is pure descriptor,
 /// so the mask is 0 (`0xFF >> 8` would overflow a u8).
 fn first_byte_mask(length: usize) -> u8 {
-    if length >= 8 {
-        0
-    } else {
-        0xFFu8 >> length
-    }
+    if length >= 8 { 0 } else { 0xFFu8 >> length }
 }
 
 /// Determines a vint's length from its leading byte and validates it fits in `[pos, end)`.
@@ -250,10 +246,10 @@ fn parse_tracks(buf: &[u8], tracks: std::ops::Range<usize>, ctx: &str) -> Vp9Tra
     let mut pos = tracks.start;
     while pos < tracks.end {
         let elem = read_header(buf, pos, tracks.end, ctx);
-        if elem.id == ID_TRACK_ENTRY {
-            if let Some(track) = parse_track_entry(buf, elem.start..elem.end, ctx) {
-                return track;
-            }
+        if elem.id == ID_TRACK_ENTRY
+            && let Some(track) = parse_track_entry(buf, elem.start..elem.end, ctx)
+        {
+            return track;
         }
         pos = elem.end;
     }
@@ -400,12 +396,11 @@ fn parse_cluster(
                 let mut gpos = elem.start;
                 while gpos < elem.end {
                     let inner = read_header(buf, gpos, elem.end, ctx);
-                    if inner.id == ID_BLOCK {
-                        if let Some(p) =
+                    if inner.id == ID_BLOCK
+                        && let Some(p) =
                             block_payload(buf, inner.start..inner.end, track_number, ctx)
-                        {
-                            payloads.push(p.to_vec());
-                        }
+                    {
+                        payloads.push(p.to_vec());
                     }
                     gpos = inner.end;
                 }

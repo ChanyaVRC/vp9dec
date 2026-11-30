@@ -5,7 +5,7 @@
 use crate::common::{clip3, round2};
 use crate::framebuffer::Plane;
 use crate::prob_tables::{
-    D117_PRED, D135_PRED, D153_PRED, D207_PRED, D45_PRED, D63_PRED, DC_PRED, H_PRED, TM_PRED,
+    D45_PRED, D63_PRED, D117_PRED, D135_PRED, D153_PRED, D207_PRED, DC_PRED, H_PRED, TM_PRED,
     TX_4X4, V_PRED,
 };
 
@@ -316,11 +316,11 @@ pub(crate) fn predict_intra_scalar(
         }
         D207_PRED => {
             pred[(size - 1) * size..size * size].fill(left_col[size - 1]);
-            for i in 0..size.saturating_sub(1) {
-                pred[at(i, 0)] = avg2(left_col[i], left_col[i + 1]);
+            for (i, &[a, b]) in left_col.array_windows::<2>().enumerate() {
+                pred[at(i, 0)] = avg2(a, b);
             }
-            for i in 0..size.saturating_sub(2) {
-                pred[at(i, 1)] = avg3(left_col[i], left_col[i + 1], left_col[i + 2]);
+            for (i, &[a, b, c]) in left_col.array_windows::<3>().enumerate() {
+                pred[at(i, 1)] = avg3(a, b, c);
             }
             if size >= 2 {
                 pred[at(size - 2, 1)] =

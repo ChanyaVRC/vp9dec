@@ -39,9 +39,10 @@
 
 mod edge_filter;
 
+use std::mem::DropGuard;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::common::{get_uv_tx_size, INTRA_FRAME};
+use crate::common::{INTRA_FRAME, get_uv_tx_size};
 use crate::framebuffer::Plane;
 #[cfg(test)]
 use crate::header::SEG_LVL_ALT_L;
@@ -50,14 +51,14 @@ use crate::prob_tables::{
     BLOCK_16X16, NEARESTMV, NEARMV, NEWMV, NUM_8X8_BLOCKS_HIGH_LOOKUP, NUM_8X8_BLOCKS_WIDE_LOOKUP,
 };
 #[cfg(test)]
-use crate::prob_tables::{TX_16X16, TX_4X4, TX_8X8};
+use crate::prob_tables::{TX_4X4, TX_8X8, TX_16X16};
 use crate::tile::MiGrid;
+use edge_filter::{
+    EdgeFilterParams, FilterPass, LvlLookup, PlaneAccess, StrengthTable, build_lvl_lookup,
+    build_strength_table, filter_size_process, sample_filtering,
+};
 #[cfg(test)]
 use edge_filter::{adaptive_filter_strength, narrow_filter};
-use edge_filter::{
-    build_lvl_lookup, build_strength_table, filter_size_process, sample_filtering,
-    EdgeFilterParams, FilterPass, LvlLookup, PlaneAccess, StrengthTable,
-};
 
 /// Minimum frame size (in MI units, `MiCols * MiRows`) at which [`loop_filter_frame`] filters
 /// the planes on separate threads. Below it the per-frame synchronization outweighs the win,
@@ -137,13 +138,13 @@ impl PlaneAccess for PlaneView {
     unsafe fn lf_get(&self, x: usize, y: usize) -> u16 {
         // SAFETY: caller upholds `PlaneAccess::lf_get` bounds and wavefront-ordering contract;
         // `offset` additionally checks bounds in debug builds.
-        *self.ptr.add(self.offset(x, y))
+        unsafe { *self.ptr.add(self.offset(x, y)) }
     }
     #[inline]
     unsafe fn lf_set(&mut self, x: usize, y: usize, v: u16) {
         // SAFETY: caller upholds `PlaneAccess::lf_set` bounds and wavefront-exclusivity contract;
         // `offset` additionally checks bounds in debug builds.
-        *self.ptr.add(self.offset(x, y)) = v;
+        unsafe { *self.ptr.add(self.offset(x, y)) = v };
     }
     #[inline]
     fn lf_base_ptr(&mut self) -> *mut u16 {
@@ -346,10 +347,10 @@ fn superblock_loop_filter<P: PlaneAccess>(
         FilterPass::Horizontal => (sub_y, 64 >> sub_x),
     };
 
-    #[cfg(target_arch = "x86_64")]
-    let use_avx2 = crate::simd::avx2_enabled();
-    #[cfg(not(target_arch = "x86_64"))]
-    let use_avx2 = false;
+    let use_avx2 = cfg_select! {
+        target_arch = "x86_64" => crate::simd::avx2_enabled(),
+        _ => false,
+    };
 
     let num_edges = 16u32 >> sub;
     for edge in 0..num_edges {
@@ -490,23 +491,11 @@ fn wavefront_filter_planes(
     let [p0, p1, p2] = planes;
     let views = [PlaneView::new(p0), PlaneView::new(p1), PlaneView::new(p2)];
 
-    struct AbortOnUnwind<'a> {
-        aborted: &'a AtomicBool,
-        completed: bool,
-    }
-    impl Drop for AbortOnUnwind<'_> {
-        fn drop(&mut self) {
-            if !self.completed {
-                self.aborted.store(true, Ordering::Release);
-            }
-        }
-    }
-
     let run_worker = |t: usize| {
-        let mut guard = AbortOnUnwind {
-            aborted,
-            completed: false,
-        };
+        // Dismissed on normal completion; dropped (-> sets `aborted`) only if this worker unwinds.
+        let guard = DropGuard::new(aborted, |aborted: &AtomicBool| {
+            aborted.store(true, Ordering::Release);
+        });
         // Advance through the planes in order; each is an independent wavefront, so a worker
         // that runs out of its rows in plane `p` flows straight into `p + 1` (no barrier).
         'planes: for plane_idx in 0..3usize {
@@ -547,7 +536,7 @@ fn wavefront_filter_planes(
                 sb_row += n_threads;
             }
         }
-        guard.completed = true;
+        DropGuard::dismiss(guard);
     };
 
     if let Some(pool) = pool {

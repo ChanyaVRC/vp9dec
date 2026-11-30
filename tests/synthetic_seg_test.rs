@@ -29,9 +29,9 @@
 mod common;
 
 use common::encoder::{
-    assemble_frame, build_inter_compressed_header, build_inter_header, build_intra_only_header,
-    build_keyframe_compressed_header, build_keyframe_header, encode_inter_tile_forced,
-    encode_keyframe_tile, header_size, kb, SegSpec, HEIGHT, WIDTH,
+    HEIGHT, SegSpec, WIDTH, assemble_frame, build_inter_compressed_header, build_inter_header,
+    build_intra_only_header, build_keyframe_compressed_header, build_keyframe_header,
+    encode_inter_tile_forced, encode_keyframe_tile, header_size, kb,
 };
 use vp9dec::header::{SEG_LVL_ALT_L, SEG_LVL_REF_FRAME, SEG_LVL_SKIP};
 use vp9dec::prob_tables::{ALTREF_FRAME, GOLDEN_FRAME, H_PRED, LAST_FRAME, V_PRED};
