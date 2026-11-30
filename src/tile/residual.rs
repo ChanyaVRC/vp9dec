@@ -6,18 +6,18 @@
 
 use super::{MiInfo, Mv, TileDecoder};
 use crate::bool_coder::BoolDecoder;
-use crate::common::{get_uv_tx_size as common_get_uv_tx_size, INTRA_FRAME};
-use crate::header::{SegmentationParams, MAX_SEGMENTS};
+use crate::common::{INTRA_FRAME, get_uv_tx_size as common_get_uv_tx_size};
+use crate::header::{MAX_SEGMENTS, SegmentationParams};
 use crate::predict::predict_intra as predict_intra_block;
-use crate::predict::{predict_inter, InterPredictParams, RefPlaneView};
+use crate::predict::{InterPredictParams, RefPlaneView, predict_inter};
 use crate::prob_tables::{
-    coefband_8x8plus, mode2txfm_map, pareto, BLOCK_8X8, CAT_PROBS, COEFBAND_4X4, DCT_VAL_CATEGORY6,
-    ENERGY_CLASS, EXTRA_BITS, LAST_FRAME, NUM_4X4_BLOCKS_HIGH_LOOKUP, NUM_4X4_BLOCKS_WIDE_LOOKUP,
-    ONE_TOKEN, SS_SIZE_LOOKUP, TOKEN_TREE, TX_16X16, TX_32X32, TX_4X4, TX_8X8, ZERO_TOKEN,
+    BLOCK_8X8, CAT_PROBS, COEFBAND_4X4, DCT_VAL_CATEGORY6, ENERGY_CLASS, EXTRA_BITS, LAST_FRAME,
+    NUM_4X4_BLOCKS_HIGH_LOOKUP, NUM_4X4_BLOCKS_WIDE_LOOKUP, ONE_TOKEN, SS_SIZE_LOOKUP, TOKEN_TREE,
+    TX_4X4, TX_8X8, TX_16X16, TX_32X32, ZERO_TOKEN, coefband_8x8plus, mode2txfm_map, pareto,
 };
 use crate::quant::{get_ac_quant, get_dc_quant, get_qindex};
-use crate::scan::{get_scan_and_nb, TxSize};
-use crate::transform::{inverse_transform_block, TxType};
+use crate::scan::{TxSize, get_scan_and_nb};
+use crate::transform::{TxType, inverse_transform_block};
 
 /// Builds the per-frame dequant step table, indexed `[segment_id][plane_kind][dc=0/ac=1]`
 /// (`plane_kind`: 0 = luma, 1 = chroma -- `get_dc_quant`/`get_ac_quant` only distinguish
@@ -592,11 +592,7 @@ impl TileDecoder {
         };
         let signed = if r.flag() { -coef } else { coef };
         let prod = signed as i64 * quant;
-        if is_32x32 {
-            prod / 2
-        } else {
-            prod
-        }
+        if is_32x32 { prod / 2 } else { prod }
     }
 
     /// Inverse transform + reconstruction (spec §8.6.2) of one transform block whose dequantized

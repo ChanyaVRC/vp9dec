@@ -22,8 +22,8 @@ use std::path::Path;
 use std::process::Command;
 
 use common::md5::{md5, to_hex};
-use vp9dec::ivf::IvfReader;
 use vp9dec::Decoder;
+use vp9dec::ivf::IvfReader;
 
 /// How many leading displayed frames of each clip to cross-check. The clips run to ~14-18k
 /// frames each; this bounds the run to minutes while still covering the key frame, multiple GOPs,

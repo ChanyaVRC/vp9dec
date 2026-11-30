@@ -96,8 +96,10 @@ impl BoolEncoder {
         while !self.low_bits.len().is_multiple_of(8) {
             self.low_bits.push(0);
         }
-        self.low_bits
-            .chunks(8)
+        // Zero-padded above, so the whole buffer is exact 8-bit groups (no remainder).
+        let (bytes, _) = self.low_bits.as_chunks::<8>();
+        bytes
+            .iter()
             .map(|chunk| chunk.iter().fold(0u8, |acc, &b| (acc << 1) | b))
             .collect()
     }

@@ -3,10 +3,10 @@
 use super::*;
 use crate::compressed_header::CompressedHeaderProbs;
 use crate::counts::Counts;
-use crate::prob_tables::{BLOCK_32X32, BLOCK_8X8};
+use crate::prob_tables::{BLOCK_8X8, BLOCK_32X32};
 use crate::unit_test_support::{
-    minimal_compressed_header, minimal_inter_frame_header as minimal_inter_header,
-    minimal_new_frame_header as minimal_header, BoolEncoder,
+    BoolEncoder, minimal_compressed_header, minimal_inter_frame_header as minimal_inter_header,
+    minimal_new_frame_header as minimal_header,
 };
 use std::sync::Arc;
 
@@ -221,7 +221,7 @@ fn read_mv_component_class0_roundtrip() {
     enc.write_bool(false, probs.mv_sign_prob[0]);
     enc.write_bool(false, probs.mv_class_probs[0][0]); // MV_CLASS_0 (tree leaf)
     enc.write_bool(true, probs.mv_class0_bit_prob[0]); // class0_bit = 1
-                                                       // class0_fr = 2: bit sequence [1,1,0] of MV_FR_TREE
+    // class0_fr = 2: bit sequence [1,1,0] of MV_FR_TREE
     enc.write_bool(true, probs.mv_class0_fr_probs[0][1][0]);
     enc.write_bool(true, probs.mv_class0_fr_probs[0][1][1]);
     enc.write_bool(false, probs.mv_class0_fr_probs[0][1][2]);
@@ -243,7 +243,7 @@ fn read_mv_component_negative_class0_roundtrip() {
     enc.write_bool(true, probs.mv_sign_prob[1]); // sign = negative
     enc.write_bool(false, probs.mv_class_probs[1][0]); // MV_CLASS_0
     enc.write_bool(false, probs.mv_class0_bit_prob[1]); // class0_bit = 0
-                                                        // class0_fr = 0: bit sequence [0]
+    // class0_fr = 0: bit sequence [0]
     enc.write_bool(false, probs.mv_class0_fr_probs[1][0][0]);
     let buf = enc.finish();
 

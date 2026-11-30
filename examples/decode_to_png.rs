@@ -124,11 +124,11 @@ fn dump_frame_at(path: &Path, out_dir: &Path, target_index: usize) {
                 path.display()
             )
         });
-        if i >= target_index {
-            if let Some(decoded) = outcome.into_iter().find_map(|df| df.frame) {
-                result = Some((i, decoded));
-                break;
-            }
+        if i >= target_index
+            && let Some(decoded) = outcome.into_iter().find_map(|df| df.frame)
+        {
+            result = Some((i, decoded));
+            break;
         }
     }
 

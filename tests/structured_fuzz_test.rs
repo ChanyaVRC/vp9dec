@@ -32,14 +32,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use common::encoder::{
-    assemble_frame, build_inter_compressed_header, build_inter_header,
-    build_keyframe_compressed_header, build_keyframe_header, build_keyframe_header_with_config,
-    encode_inter_tile_forced, encode_keyframe_tile, encode_tree, header_size, kb, KeyframeConfig,
-    SegSpec, HEIGHT, WIDTH,
+    HEIGHT, KeyframeConfig, SegSpec, WIDTH, assemble_frame, build_inter_compressed_header,
+    build_inter_header, build_keyframe_compressed_header, build_keyframe_header,
+    build_keyframe_header_with_config, encode_inter_tile_forced, encode_keyframe_tile, encode_tree,
+    header_size, kb,
 };
+use vp9dec::Decoder;
 use vp9dec::header::{
-    parse_uncompressed_header, FrameHeader, LoopFilterDeltas, PersistentState, SegFeaturePersist,
-    SEG_LVL_REF_FRAME, SEG_LVL_SKIP,
+    FrameHeader, LoopFilterDeltas, PersistentState, SEG_LVL_REF_FRAME, SEG_LVL_SKIP,
+    SegFeaturePersist, parse_uncompressed_header,
 };
 use vp9dec::ivf::IvfReader;
 use vp9dec::prob_tables::{
@@ -47,7 +48,6 @@ use vp9dec::prob_tables::{
     KF_Y_MODE_PROBS, LAST_FRAME, PARTITION_NONE, PARTITION_TREE, V_PRED,
 };
 use vp9dec::test_support::{BitWriter, BoolEncoder};
-use vp9dec::Decoder;
 
 /// First panic source location in the current caught attempt. Decoder worker threads use the
 /// same hook; retaining the first site prevents a later `thread::scope` propagation panic from
@@ -290,23 +290,20 @@ fn discover_regions(chunks: &[Vec<u8>]) -> Vec<Region> {
 
             let tile_cols = 1usize.checked_shl(header.tile_cols_log2);
             let tile_rows = 1usize.checked_shl(header.tile_rows_log2);
-            if let (Some(tile_cols), Some(tile_rows)) = (tile_cols, tile_rows) {
-                if let Some(tile_count) = tile_cols.checked_mul(tile_rows) {
-                    if let Some(tile_ranges) =
-                        tile_payload_ranges(frame, compressed_end, tile_count)
-                    {
-                        for tile_range in tile_ranges {
-                            // Keep each tile bool coder's marker byte intact as well.
-                            if tile_range.len() > 1 {
-                                regions.push(Region {
-                                    chunk: chunk_index,
-                                    constituent,
-                                    bytes: (frame_offset + tile_range.start + 1)
-                                        ..(frame_offset + tile_range.end),
-                                    kind: RegionKind::TilePayload,
-                                });
-                            }
-                        }
+            if let (Some(tile_cols), Some(tile_rows)) = (tile_cols, tile_rows)
+                && let Some(tile_count) = tile_cols.checked_mul(tile_rows)
+                && let Some(tile_ranges) = tile_payload_ranges(frame, compressed_end, tile_count)
+            {
+                for tile_range in tile_ranges {
+                    // Keep each tile bool coder's marker byte intact as well.
+                    if tile_range.len() > 1 {
+                        regions.push(Region {
+                            chunk: chunk_index,
+                            constituent,
+                            bytes: (frame_offset + tile_range.start + 1)
+                                ..(frame_offset + tile_range.end),
+                            kind: RegionKind::TilePayload,
+                        });
                     }
                 }
             }
@@ -969,11 +966,7 @@ fn gen_frame(
     for i in 0..comp_len {
         let b = if zero_tiles { 0 } else { rng.next_u64() as u8 };
         v.push(if i == 0 {
-            if bad_comp {
-                b | 0x80
-            } else {
-                b & 0x7F
-            }
+            if bad_comp { b | 0x80 } else { b & 0x7F }
         } else {
             b
         });

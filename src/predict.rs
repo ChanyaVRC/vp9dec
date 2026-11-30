@@ -5,11 +5,11 @@
 mod inter;
 mod intra;
 
-#[cfg(test)]
-pub(crate) use inter::block_inter_predict_scalar;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use inter::RefSample;
-pub use inter::{predict_inter, InterPredictParams, RefPlaneView};
+#[cfg(test)]
+pub(crate) use inter::block_inter_predict_scalar;
+pub use inter::{InterPredictParams, RefPlaneView, predict_inter};
 pub use intra::predict_intra;
 #[cfg(test)]
 pub(crate) use intra::predict_intra_scalar;

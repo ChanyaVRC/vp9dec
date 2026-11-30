@@ -5,20 +5,20 @@
 //! (`comp_mode_ctx` and friends) lives in `tile::ref_ctx`; motion vector *prediction*
 //! (`find_mv_refs` and friends) lives in `tile::mv_pred`.
 
-use super::mv_pred::{use_mv_hp, Mv, ZERO_MV};
+use super::mv_pred::{Mv, ZERO_MV, use_mv_hp};
 use super::{MiInfo, TileDecoder, TileError};
 use crate::bool_coder::BoolDecoder;
 use crate::common::INTRA_FRAME;
 use crate::header::{SEG_LVL_REF_FRAME, SEG_LVL_SKIP};
 use crate::prob_tables::{
-    ALTREF_FRAME, BLOCK_8X8, COMPOUND_REFERENCE, DC_PRED, GOLDEN_FRAME, INTERP_FILTER_TREE,
-    INTER_MODE_TREE, INTRA_MODE_TREE, KF_UV_MODE_PROBS, KF_Y_MODE_PROBS, LAST_FRAME,
+    ALTREF_FRAME, BLOCK_8X8, COMPOUND_REFERENCE, DC_PRED, GOLDEN_FRAME, INTER_MODE_TREE,
+    INTERP_FILTER_TREE, INTRA_MODE_TREE, KF_UV_MODE_PROBS, KF_Y_MODE_PROBS, LAST_FRAME,
     MAX_TXSIZE_LOOKUP, MV_CLASS_TREE, MV_FR_TREE, MV_JOINT_HNZVNZ, MV_JOINT_HNZVZ, MV_JOINT_HZVNZ,
     MV_JOINT_TREE, NEARESTMV, NEARMV, NEWMV, NUM_4X4_BLOCKS_HIGH_LOOKUP,
-    NUM_4X4_BLOCKS_WIDE_LOOKUP, NUM_8X8_BLOCKS_HIGH_LOOKUP, NUM_8X8_BLOCKS_WIDE_LOOKUP,
-    REFERENCE_MODE_SELECT, REF_NONE, SEGMENT_TREE, SINGLE_REFERENCE, SIZE_GROUP_LOOKUP, SWITCHABLE,
-    TX_16X16, TX_32X32, TX_MODE_SELECT, TX_MODE_TO_BIGGEST_TX_SIZE, TX_SIZE_16_TREE,
-    TX_SIZE_32_TREE, TX_SIZE_8_TREE, ZEROMV,
+    NUM_4X4_BLOCKS_WIDE_LOOKUP, NUM_8X8_BLOCKS_HIGH_LOOKUP, NUM_8X8_BLOCKS_WIDE_LOOKUP, REF_NONE,
+    REFERENCE_MODE_SELECT, SEGMENT_TREE, SINGLE_REFERENCE, SIZE_GROUP_LOOKUP, SWITCHABLE, TX_16X16,
+    TX_32X32, TX_MODE_SELECT, TX_MODE_TO_BIGGEST_TX_SIZE, TX_SIZE_8_TREE, TX_SIZE_16_TREE,
+    TX_SIZE_32_TREE, ZEROMV,
 };
 
 /// Neighbor information derived by `inter_frame_mode_info( )` (spec §6.4.11)
@@ -729,11 +729,7 @@ impl TileDecoder {
             });
             (2u32 << (mv_class + 2)) + ((d << 3) | (fr << 1) | hp) + 1
         };
-        if sign {
-            -(mag as i32)
-        } else {
-            mag as i32
-        }
+        if sign { -(mag as i32) } else { mag as i32 }
     }
 }
 

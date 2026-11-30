@@ -12,7 +12,7 @@ use crate::counts::Counts;
 use crate::framebuffer::Plane;
 use crate::thread_pool::ThreadPool;
 
-use super::{get_tile_offset, AboveContexts, MiGrid, MiInfo, TileDecoder, TileError, TileScratch};
+use super::{AboveContexts, MiGrid, MiInfo, TileDecoder, TileError, TileScratch, get_tile_offset};
 
 /// Shared empty `prev_segment_ids` sentinel used when parking a worker `TileDecoder`, avoiding a
 /// fresh heap allocation of an `Arc<Vec<u8>>` control block on every worker per frame.
@@ -260,13 +260,15 @@ impl TileDecoder {
             let (x0, width, height) = geom.plane_strips[p];
             // SAFETY: caller guarantees `parent_ptrs.plane_ptrs[p]` outlives this worker and
             // `[x0, x0 + width)` is disjoint from all sibling workers.
-            Plane::new_borrowed_strip(
-                parent_ptrs.plane_ptrs[p],
-                x0,
-                width,
-                height,
-                parent_ptrs.plane_strides[p],
-            )
+            unsafe {
+                Plane::new_borrowed_strip(
+                    parent_ptrs.plane_ptrs[p],
+                    x0,
+                    width,
+                    height,
+                    parent_ptrs.plane_strides[p],
+                )
+            }
         });
         w.sync_frame_config_from(self, mi_col_start, mi_col_end);
         if self.counts.is_some() {
@@ -279,13 +281,15 @@ impl TileDecoder {
         }
         // SAFETY: caller guarantees `parent_ptrs.mi_ptr` outlives this worker and
         // `[mi_col_start, mi_col_start + strip_mi_cols)` is disjoint from all sibling workers.
-        w.mi_grid.bind_borrowed_strip(
-            parent_ptrs.mi_ptr,
-            mi_col_start,
-            geom.strip_mi_cols,
-            parent_ptrs.mi_rows,
-            parent_ptrs.mi_cols,
-        );
+        unsafe {
+            w.mi_grid.bind_borrowed_strip(
+                parent_ptrs.mi_ptr,
+                mi_col_start,
+                geom.strip_mi_cols,
+                parent_ptrs.mi_rows,
+                parent_ptrs.mi_cols,
+            );
+        }
         w
     }
 
@@ -311,7 +315,8 @@ impl TileDecoder {
         mi_col_end: u32,
     ) -> TileDecoder {
         let ptrs = ParentFramePtrs::new(self);
-        self.bind_column_worker(ptrs, mi_col_start, mi_col_end, None)
+        // SAFETY: same contract as this function's (test-only helper).
+        unsafe { self.bind_column_worker(ptrs, mi_col_start, mi_col_end, None) }
     }
 
     /// Splits `data` (the concatenated tiles, each non-final one prefixed by a 4-byte big-endian
@@ -429,12 +434,12 @@ impl TileDecoder {
                     first_err.get_or_insert(e);
                 }
             }
-            if first_err.is_none() {
-                if let Some(dst_counts) = self.counts.as_deref_mut() {
-                    for w in &workers {
-                        if let Some(src_counts) = w.counts.as_deref() {
-                            dst_counts.add_assign(src_counts);
-                        }
+            if first_err.is_none()
+                && let Some(dst_counts) = self.counts.as_deref_mut()
+            {
+                for w in &workers {
+                    if let Some(src_counts) = w.counts.as_deref() {
+                        dst_counts.add_assign(src_counts);
                     }
                 }
             }

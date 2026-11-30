@@ -1,6 +1,6 @@
 use super::*;
 use crate::prob_tables::ONLY_4X4;
-use crate::unit_test_support::{minimal_new_frame_header, BoolEncoder};
+use crate::unit_test_support::{BoolEncoder, minimal_new_frame_header};
 
 /// Builds a minimal key-frame `NewFrameHeader` for these tests: `quantization.lossless` is
 /// the value under test; every other field holds what a real key frame's header would
@@ -59,7 +59,7 @@ fn tx_mode_select_reads_tx_mode_probs_and_full_coef_range() {
     let mut enc = BoolEncoder::new();
     enc.write_literal(3, 2); // tx_mode raw = ALLOW_32X32
     enc.write_literal(1, 1); // tx_mode_select = 1 -> tx_mode = TX_MODE_SELECT
-                             // tx_mode_probs(): 8x8(2*1) + 16x16(2*2) + 32x32(2*3) = 12 calls to diff_update_prob
+    // tx_mode_probs(): 8x8(2*1) + 16x16(2*2) + 32x32(2*3) = 12 calls to diff_update_prob
     for _ in 0..12 {
         enc.write_bool(false, 252);
     }

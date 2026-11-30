@@ -3,10 +3,10 @@
 //! `wide_filter`, and `sample_filtering`, abstracted over [`PlaneAccess`] so both the safe
 //! sequential [`Plane`] path and the wavefront `PlaneView` path share one implementation.
 
-use crate::common::{clip3, round2, INTRA_FRAME, MAX_SEGMENTS};
+use crate::common::{INTRA_FRAME, MAX_SEGMENTS, clip3, round2};
 use crate::framebuffer::Plane;
-use crate::header::{LoopFilterParams, SegmentationParams, SEG_LVL_ALT_L};
-use crate::prob_tables::{TX_16X16, TX_4X4, TX_8X8};
+use crate::header::{LoopFilterParams, SEG_LVL_ALT_L, SegmentationParams};
+use crate::prob_tables::{TX_4X4, TX_8X8, TX_16X16};
 
 const MAX_REF_FRAMES: usize = 4;
 const MAX_MODE_LF_DELTAS: usize = 2;
@@ -42,12 +42,12 @@ impl PlaneAccess for Plane {
     #[inline]
     unsafe fn lf_get(&self, x: usize, y: usize) -> u16 {
         // SAFETY: caller upholds `PlaneAccess::lf_get` bounds contract.
-        self.get_unchecked(x, y)
+        unsafe { self.get_unchecked(x, y) }
     }
     #[inline]
     unsafe fn lf_set(&mut self, x: usize, y: usize, v: u16) {
         // SAFETY: caller upholds `PlaneAccess::lf_set` bounds contract.
-        self.set_unchecked(x, y, v);
+        unsafe { self.set_unchecked(x, y, v) };
     }
     #[inline]
     fn lf_base_ptr(&mut self) -> *mut u16 {

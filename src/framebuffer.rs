@@ -144,7 +144,9 @@ impl Plane {
             height,
             stride,
             x0,
-            storage: PlaneStorage::BorrowedStrip(parent_base.add(x0)),
+            // SAFETY: `x0 + width <= stride` and `parent_base` covers `height * stride`
+            // elements (function contract), so `parent_base + x0` stays in the allocation.
+            storage: PlaneStorage::BorrowedStrip(unsafe { parent_base.add(x0) }),
         }
     }
 
@@ -257,7 +259,7 @@ impl Plane {
         debug_assert!(y < self.height, "Plane::row_unchecked out of range");
         // SAFETY: caller guarantees `y < self.height`; columns `[0..self.width]` of row `y` are
         // valid and exclusively readable by this plane/strip.
-        std::slice::from_raw_parts(self.base_ptr().add(y * self.stride), self.width)
+        unsafe { std::slice::from_raw_parts(self.base_ptr().add(y * self.stride), self.width) }
     }
 
     /// Mutable slice of row `y` strictly within this plane/strip's `[0..self.width]` columns
@@ -272,7 +274,7 @@ impl Plane {
         let width = self.width;
         // SAFETY: caller guarantees `y < self.height`; columns `[0..width]` of row `y` are valid
         // and exclusively owned by this plane/strip (never overlapping any sibling strip).
-        std::slice::from_raw_parts_mut(self.base_ptr_mut().add(y * stride), width)
+        unsafe { std::slice::from_raw_parts_mut(self.base_ptr_mut().add(y * stride), width) }
     }
 
     /// Bounds-checked pixel read (panics if out of range even in release builds).
@@ -298,7 +300,7 @@ impl Plane {
             "Plane::get_unchecked out of range"
         );
         // SAFETY: caller guarantees `(x - self.x0, y)` lies strictly within `[0..width) x [0..height)`.
-        *self.base_ptr().add(y * self.stride + (x - self.x0))
+        unsafe { *self.base_ptr().add(y * self.stride + (x - self.x0)) }
     }
 
     /// Bounds-checked pixel write (panics if out of range even in release builds).
@@ -327,7 +329,7 @@ impl Plane {
         );
         let offset = y * self.stride + (x - self.x0);
         // SAFETY: caller guarantees `(x - self.x0, y)` lies strictly within `[0..width) x [0..height)`.
-        *self.base_ptr_mut().add(offset) = v;
+        unsafe { *self.base_ptr_mut().add(offset) = v };
     }
 
     /// Raw row-major buffer (row stride == [`Self::stride`]), valid only on owned whole-frame or

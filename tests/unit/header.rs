@@ -20,30 +20,30 @@ fn build_minimal_keyframe_header() -> Vec<u8> {
     // color_config (profile 0 -> bit_depth=8 is not read)
     w.push_bits(CS_UNKNOWN as u32, 3); // color_space
     w.push_flag(false); // color_range
-                        // profile 0 -> subsampling is not read
-                        // frame_size
+    // profile 0 -> subsampling is not read
+    // frame_size
     w.push_bits(7, 16); // frame_width_minus_1 -> width=8
     w.push_bits(7, 16); // frame_height_minus_1 -> height=8
-                        // render_size
+    // render_size
     w.push_flag(false); // render_and_frame_size_different = 0
-                        // error_resilient_mode == 0 -> refresh_frame_context, frame_parallel_decoding_mode
+    // error_resilient_mode == 0 -> refresh_frame_context, frame_parallel_decoding_mode
     w.push_flag(true); // refresh_frame_context
     w.push_flag(false); // frame_parallel_decoding_mode
     w.push_bits(0, 2); // frame_context_idx
-                       // loop_filter_params
+    // loop_filter_params
     w.push_bits(0, 6); // loop_filter_level
     w.push_bits(0, 3); // loop_filter_sharpness
     w.push_flag(false); // loop_filter_delta_enabled
-                        // quantization_params (all 0 -> lossless)
+    // quantization_params (all 0 -> lossless)
     w.push_bits(0, 8); // base_q_idx
     w.push_flag(false); // delta_q_y_dc coded?
     w.push_flag(false); // delta_q_uv_dc coded?
     w.push_flag(false); // delta_q_uv_ac coded?
-                        // segmentation_params
+    // segmentation_params
     w.push_flag(false); // segmentation_enabled
-                        // tile_info: width=8 -> MiCols=1, Sb64Cols=1 -> min_log2=0, max_log2=0 -> loop does not run
+    // tile_info: width=8 -> MiCols=1, Sb64Cols=1 -> min_log2=0, max_log2=0 -> loop does not run
     w.push_bits(0, 1); // tile_rows_log2 = 0
-                       // header_size_in_bytes
+    // header_size_in_bytes
     w.push_bits(1, 16);
 
     w.finish()
@@ -126,7 +126,7 @@ fn build_minimal_inter_frame_header() -> Vec<u8> {
     w.push_bits(1, 1); // frame_type = NON_KEY_FRAME
     w.push_flag(true); // show_frame = 1 -> intra_only is not read (0)
     w.push_flag(false); // error_resilient_mode
-                        // reset_frame_context (f(2) is read since error_resilient_mode==0)
+    // reset_frame_context (f(2) is read since error_resilient_mode==0)
     w.push_bits(0, 2);
     // refresh_frame_flags
     w.push_bits(0x01, 8);
@@ -148,7 +148,7 @@ fn build_minimal_inter_frame_header() -> Vec<u8> {
     w.push_flag(true);
     w.push_flag(false);
     w.push_bits(0, 2); // frame_context_idx
-                       // loop_filter_params
+    // loop_filter_params
     w.push_bits(0, 6);
     w.push_bits(0, 3);
     w.push_flag(false);
@@ -278,14 +278,14 @@ fn parses_loop_filter_deltas_and_signed_values() {
     w.push_bits(15, 16); // width = 16
     w.push_bits(15, 16); // height = 16
     w.push_flag(false); // render_size same as frame
-                        // error_resilient_mode == 1 -> refresh_frame_context/frame_parallel_decoding_mode are not read
+    // error_resilient_mode == 1 -> refresh_frame_context/frame_parallel_decoding_mode are not read
     w.push_bits(0, 2); // frame_context_idx
-                       // loop_filter_params
+    // loop_filter_params
     w.push_bits(10, 6); // level
     w.push_bits(3, 3); // sharpness
     w.push_flag(true); // delta_enabled
     w.push_flag(true); // delta_update
-                       // update_ref_delta x4
+    // update_ref_delta x4
     w.push_flag(true);
     w.push_signed(-3, 6);
     w.push_flag(false);

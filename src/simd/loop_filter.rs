@@ -47,8 +47,14 @@ unsafe fn loop_filter_horiz8_core(
 ) -> FilterWriteScope {
     let base = plane_base;
     let load_row = |dy: i64| -> __m256i {
-        let row_ptr = base.offset(((y0 as i64 + dy) * plane_width as i64 + x0 as i64) as isize);
-        _mm256_cvtepu16_epi32(_mm_loadu_si128(row_ptr as *const __m128i))
+        // SAFETY: callers only request rows `y0-4..=y0+3` (plus `y0-8..=y0+7` on the tx16 slow
+        // path), columns `x0..x0+8` -- all inside the plane per the function contract. The load
+        // is unaligned.
+        let row = unsafe {
+            let row_ptr = base.offset(((y0 as i64 + dy) * plane_width as i64 + x0 as i64) as isize);
+            _mm_loadu_si128(row_ptr as *const __m128i)
+        };
+        _mm256_cvtepu16_epi32(row)
     };
     let p3 = load_row(-4);
     let p2 = load_row(-3);
@@ -132,8 +138,12 @@ unsafe fn loop_filter_horiz8_core(
         let lo = _mm256_castsi256_si128(v);
         let hi = _mm256_extracti128_si256(v, 1);
         let u16x8 = _mm_packus_epi32(lo, hi);
-        let row_ptr = base.offset(((y0 as i64 + dy) * plane_width as i64 + x0 as i64) as isize);
-        _mm_storeu_si128(row_ptr as *mut __m128i, u16x8);
+        // SAFETY: stores only target rows that were loaded above (`p6..q6` at most, within the
+        // function contract's bounds); the store is unaligned and writes 8 `u16`.
+        unsafe {
+            let row_ptr = base.offset(((y0 as i64 + dy) * plane_width as i64 + x0 as i64) as isize);
+            _mm_storeu_si128(row_ptr as *mut __m128i, u16x8);
+        }
     };
 
     let store_narrow_only = || {
@@ -284,17 +294,11 @@ unsafe fn loop_filter_horiz8_core(
     FilterWriteScope::Wide16
 }
 
-/// AVX2 mirror of `loop_filter.rs`'s narrow / wide8 / wide16 deblocking filters for 8 contiguous
-/// along-edge positions on a HORIZONTAL edge (`pass == 1`).
-///
-/// # Safety
-/// Caller must confirm `avx2_enabled()` and that columns `x0..x0+8` over rows `y0-4..=y0+3`
-/// (and `y0-8..=y0+7` whenever any lane has `is_tx16 != 0`) lie within `plane_base` (stride
-/// `plane_width`).
+/// Loads the six per-lane `[i32; 8]` filter parameter arrays into 256-bit registers.
 #[cfg(test)]
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_i32x8_filter_params(
+fn load_i32x8_filter_params(
     eligible: &[i32; 8],
     is_tx8: &[i32; 8],
     is_tx16: &[i32; 8],
@@ -302,10 +306,18 @@ unsafe fn load_i32x8_filter_params(
     blimit: &[i32; 8],
     thresh: &[i32; 8],
 ) -> [__m256i; 6] {
+    // SAFETY: each `a` is a `&[i32; 8]`, exactly the 32 bytes of one unaligned 256-bit load.
     [eligible, is_tx8, is_tx16, limit, blimit, thresh]
-        .map(|a| _mm256_loadu_si256(a.as_ptr() as *const __m256i))
+        .map(|a| unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) })
 }
 
+/// AVX2 mirror of `loop_filter.rs`'s narrow / wide8 / wide16 deblocking filters for 8 contiguous
+/// along-edge positions on a HORIZONTAL edge (`pass == 1`).
+///
+/// # Safety
+/// Caller must confirm `avx2_enabled()` and that columns `x0..x0+8` over rows `y0-4..=y0+3`
+/// (and `y0-8..=y0+7` whenever any lane has `is_tx16 != 0`) lie within `plane_base` (stride
+/// `plane_width`).
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
@@ -324,29 +336,29 @@ pub unsafe fn loop_filter_horiz8_avx2(
 ) {
     let [eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v, thresh_v] =
         load_i32x8_filter_params(eligible, is_tx8, is_tx16, limit, blimit, thresh);
-    let _ = loop_filter_horiz8_core(
-        plane_base,
-        plane_width,
-        x0,
-        y0,
-        eligible_v,
-        is_tx8_v,
-        is_tx16_v,
-        limit_v,
-        blimit_v,
-        thresh_v,
-        bit_depth,
-    );
+    // SAFETY: same contract as this function's.
+    let _ = unsafe {
+        loop_filter_horiz8_core(
+            plane_base,
+            plane_width,
+            x0,
+            y0,
+            eligible_v,
+            is_tx8_v,
+            is_tx16_v,
+            limit_v,
+            blimit_v,
+            thresh_v,
+            bit_depth,
+        )
+    };
 }
 
 /// Builds `(eligible_v, is_tx8_v, is_tx16_v)` lane masks for uniform-parameter 8-lane batches
 /// (`active_lanes` is 4 or 8; `filter_size` is `TX_4X4` (0), `TX_8X8` (1), or `TX_16X16` (2)).
-///
-/// # Safety
-/// Caller must confirm `avx2_enabled()`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn uniform_lane_masks(active_lanes: u32, filter_size: u8) -> (__m256i, __m256i, __m256i) {
+fn uniform_lane_masks(active_lanes: u32, filter_size: u8) -> (__m256i, __m256i, __m256i) {
     let eligible_v = if active_lanes == 8 {
         _mm256_set1_epi32(-1)
     } else {
@@ -381,28 +393,34 @@ pub unsafe fn loop_filter_horiz8_uniform_avx2(
     bit_depth: u8,
 ) {
     let (eligible_v, is_tx8_v, is_tx16_v) = uniform_lane_masks(active_lanes, filter_size);
-    let _ = loop_filter_horiz8_core(
-        plane_base,
-        plane_width,
-        x0,
-        y0,
-        eligible_v,
-        is_tx8_v,
-        is_tx16_v,
-        _mm256_set1_epi32(limit),
-        _mm256_set1_epi32(blimit),
-        _mm256_set1_epi32(thresh),
-        bit_depth,
-    );
+    let limit_v = _mm256_set1_epi32(limit);
+    let blimit_v = _mm256_set1_epi32(blimit);
+    let thresh_v = _mm256_set1_epi32(thresh);
+    // SAFETY: same contract as this function's.
+    let _ = unsafe {
+        loop_filter_horiz8_core(
+            plane_base,
+            plane_width,
+            x0,
+            y0,
+            eligible_v,
+            is_tx8_v,
+            is_tx16_v,
+            limit_v,
+            blimit_v,
+            thresh_v,
+            bit_depth,
+        )
+    };
 }
 
 /// Transposes an 8x8 matrix of `u16` (`r[i]` = input row `i`, 8 lanes) so the returned
 /// `out[j]` holds input column `j` across all 8 rows.
 ///
-/// # Safety
-/// Pure SSE2 register shuffle; caller must be on x86_64 (SSE2 is baseline).
+/// Pure SSE2 register shuffle.
 #[inline]
-unsafe fn transpose8x8_u16(r: &[__m128i; 8]) -> [__m128i; 8] {
+#[target_feature(enable = "sse2")]
+fn transpose8x8_u16(r: &[__m128i; 8]) -> [__m128i; 8] {
     let a0 = _mm_unpacklo_epi16(r[0], r[1]);
     let a1 = _mm_unpackhi_epi16(r[0], r[1]);
     let a2 = _mm_unpacklo_epi16(r[2], r[3]);
@@ -437,16 +455,21 @@ unsafe fn transpose8x8_u16(r: &[__m128i; 8]) -> [__m128i; 8] {
 /// Caller must confirm `src` is valid for 8 rows of 8 `u16` reads at `src_stride` and `dst` is
 /// valid for 8 rows of 8 `u16` writes at `dst_stride`.
 #[inline]
+#[target_feature(enable = "sse2")]
 unsafe fn transpose_8x8_block(
     src: *const u16,
     src_stride: usize,
     dst: *mut u16,
     dst_stride: usize,
 ) {
-    let rows: [__m128i; 8] =
-        std::array::from_fn(|r| _mm_loadu_si128(src.add(r * src_stride) as *const __m128i));
+    // SAFETY: `src` is valid for 8 rows of 8 `u16` reads at `src_stride` (function contract);
+    // the loads are unaligned.
+    let rows: [__m128i; 8] = std::array::from_fn(|r| unsafe {
+        _mm_loadu_si128(src.add(r * src_stride) as *const __m128i)
+    });
     for (r, &v) in transpose8x8_u16(&rows).iter().enumerate() {
-        _mm_storeu_si128(dst.add(r * dst_stride) as *mut __m128i, v);
+        // SAFETY: `dst` is valid for 8 rows of 8 `u16` writes at `dst_stride` (function contract).
+        unsafe { _mm_storeu_si128(dst.add(r * dst_stride) as *mut __m128i, v) };
     }
 }
 
@@ -479,58 +502,70 @@ unsafe fn loop_filter_vert8_core(
     let base = plane_base;
     let mut scratch = [0u16; 16 * 8];
 
-    transpose_8x8_block(
-        base.add(y0 * plane_width + col0),
-        plane_width,
-        scratch.as_mut_ptr(),
-        8,
-    );
-    if wide {
+    // SAFETY: the `8 x 8` (or `8 x 16` when `wide`) tap window around the edge lies inside the
+    // plane (function contract) and `scratch` holds `16 * 8` `u16`, enough for both tiles.
+    unsafe {
         transpose_8x8_block(
-            base.add(y0 * plane_width + col0 + 8),
+            base.add(y0 * plane_width + col0),
             plane_width,
-            scratch.as_mut_ptr().add(64),
+            scratch.as_mut_ptr(),
             8,
         );
-    }
-
-    let scope = loop_filter_horiz8_core(
-        scratch.as_mut_ptr(),
-        8,
-        0,
-        center,
-        eligible_v,
-        is_tx8_v,
-        is_tx16_v,
-        limit_v,
-        blimit_v,
-        thresh_v,
-        bit_depth,
-    );
-
-    match scope {
-        FilterWriteScope::None => {}
-        FilterWriteScope::NarrowOrWide8 => {
+        if wide {
             transpose_8x8_block(
-                scratch.as_ptr().add((center - 4) * 8),
-                8,
-                base.add(y0 * plane_width + (x0 - 4)),
-                plane_width,
-            );
-        }
-        FilterWriteScope::Wide16 => {
-            transpose_8x8_block(
-                scratch.as_ptr(),
-                8,
-                base.add(y0 * plane_width + col0),
-                plane_width,
-            );
-            transpose_8x8_block(
-                scratch.as_ptr().add(64),
-                8,
                 base.add(y0 * plane_width + col0 + 8),
                 plane_width,
+                scratch.as_mut_ptr().add(64),
+                8,
             );
+        }
+    }
+
+    // SAFETY: the kernel only touches rows `center-4..center+4` (`0..16` when `wide`) of the
+    // 8-wide `scratch` just filled above (`y0 = center`, `x0 = 0`, `plane_width = 8`).
+    let scope = unsafe {
+        loop_filter_horiz8_core(
+            scratch.as_mut_ptr(),
+            8,
+            0,
+            center,
+            eligible_v,
+            is_tx8_v,
+            is_tx16_v,
+            limit_v,
+            blimit_v,
+            thresh_v,
+            bit_depth,
+        )
+    };
+
+    // SAFETY: the write-back targets the same in-bounds plane window the tiles were read from;
+    // each source tile lies inside `scratch`.
+    unsafe {
+        match scope {
+            FilterWriteScope::None => {}
+            FilterWriteScope::NarrowOrWide8 => {
+                transpose_8x8_block(
+                    scratch.as_ptr().add((center - 4) * 8),
+                    8,
+                    base.add(y0 * plane_width + (x0 - 4)),
+                    plane_width,
+                );
+            }
+            FilterWriteScope::Wide16 => {
+                transpose_8x8_block(
+                    scratch.as_ptr(),
+                    8,
+                    base.add(y0 * plane_width + col0),
+                    plane_width,
+                );
+                transpose_8x8_block(
+                    scratch.as_ptr().add(64),
+                    8,
+                    base.add(y0 * plane_width + col0 + 8),
+                    plane_width,
+                );
+            }
         }
     }
 }
@@ -559,20 +594,23 @@ pub unsafe fn loop_filter_vert8_avx2(
     let wide = is_tx16.iter().any(|&t| t != 0);
     let [eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v, thresh_v] =
         load_i32x8_filter_params(eligible, is_tx8, is_tx16, limit, blimit, thresh);
-    loop_filter_vert8_core(
-        plane_base,
-        plane_width,
-        x0,
-        y0,
-        wide,
-        eligible_v,
-        is_tx8_v,
-        is_tx16_v,
-        limit_v,
-        blimit_v,
-        thresh_v,
-        bit_depth,
-    );
+    // SAFETY: same contract as this function's.
+    unsafe {
+        loop_filter_vert8_core(
+            plane_base,
+            plane_width,
+            x0,
+            y0,
+            wide,
+            eligible_v,
+            is_tx8_v,
+            is_tx16_v,
+            limit_v,
+            blimit_v,
+            thresh_v,
+            bit_depth,
+        );
+    }
 }
 
 /// Uniform-parameter vertical 8-lane AVX2 loop filter: single MI lookup feeds all active lanes
@@ -597,18 +635,24 @@ pub unsafe fn loop_filter_vert8_uniform_avx2(
     bit_depth: u8,
 ) {
     let (eligible_v, is_tx8_v, is_tx16_v) = uniform_lane_masks(active_lanes, filter_size);
-    loop_filter_vert8_core(
-        plane_base,
-        plane_width,
-        x0,
-        y0,
-        filter_size == 2,
-        eligible_v,
-        is_tx8_v,
-        is_tx16_v,
-        _mm256_set1_epi32(limit),
-        _mm256_set1_epi32(blimit),
-        _mm256_set1_epi32(thresh),
-        bit_depth,
-    );
+    let limit_v = _mm256_set1_epi32(limit);
+    let blimit_v = _mm256_set1_epi32(blimit);
+    let thresh_v = _mm256_set1_epi32(thresh);
+    // SAFETY: same contract as this function's.
+    unsafe {
+        loop_filter_vert8_core(
+            plane_base,
+            plane_width,
+            x0,
+            y0,
+            filter_size == 2,
+            eligible_v,
+            is_tx8_v,
+            is_tx16_v,
+            limit_v,
+            blimit_v,
+            thresh_v,
+            bit_depth,
+        );
+    }
 }

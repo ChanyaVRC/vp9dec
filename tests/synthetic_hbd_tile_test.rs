@@ -14,10 +14,10 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use common::encoder::{
-    assemble_frame, build_keyframe_compressed_header, build_keyframe_header_with_config,
-    encode_tree, header_size, KeyframeConfig, SegSpec,
+    KeyframeConfig, SegSpec, assemble_frame, build_keyframe_compressed_header,
+    build_keyframe_header_with_config, encode_tree, header_size,
 };
-use vp9dec::header::{parse_uncompressed_header, FrameHeader, PersistentState};
+use vp9dec::header::{FrameHeader, PersistentState, parse_uncompressed_header};
 use vp9dec::prob_tables::{
     DC_PRED, DEFAULT_SKIP_PROB, H_PRED, INTRA_MODE_TREE, KF_PARTITION_PROBS, KF_UV_MODE_PROBS,
     KF_Y_MODE_PROBS, PARTITION_NONE, PARTITION_TREE, V_PRED,

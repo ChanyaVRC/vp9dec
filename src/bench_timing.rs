@@ -139,7 +139,7 @@ mod imp {
 }
 
 pub(crate) use imp::merge_snapshot;
-pub use imp::{reset, snapshot, StageTimer};
+pub use imp::{StageTimer, reset, snapshot};
 
 #[cfg(all(test, feature = "bench-timing"))]
 #[path = "../tests/unit/bench_timing.rs"]

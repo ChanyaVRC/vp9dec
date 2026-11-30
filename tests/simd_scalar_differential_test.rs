@@ -25,13 +25,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::encoder::{
-    assemble_frame, build_inter_compressed_header, build_inter_header,
+    KeyframeConfig, SegSpec, assemble_frame, build_inter_compressed_header, build_inter_header,
     build_keyframe_compressed_header, build_keyframe_header, build_keyframe_header_with_config,
-    encode_keyframe_tile, encode_tree, header_size, kb, KeyframeConfig, SegSpec,
+    encode_keyframe_tile, encode_tree, header_size, kb,
 };
 use vp9dec::header::{SEG_LVL_ALT_L, SEG_LVL_REF_FRAME, SEG_LVL_SKIP};
 use vp9dec::prob_tables::{
-    D117_PRED, D135_PRED, D153_PRED, D207_PRED, D45_PRED, D63_PRED, DC_PRED,
+    D45_PRED, D63_PRED, D117_PRED, D135_PRED, D153_PRED, D207_PRED, DC_PRED,
     DEFAULT_PARTITION_PROBS, DEFAULT_SKIP_PROB, H_PRED, INTRA_MODE_TREE, KF_PARTITION_PROBS,
     KF_UV_MODE_PROBS, KF_Y_MODE_PROBS, LAST_FRAME, PARTITION_NONE, PARTITION_TREE, TM_PRED, V_PRED,
 };
@@ -469,10 +469,10 @@ fn generated_streams_decode_child() {
         return;
     };
     let mode = std::env::var(CHILD_MODE_ENV).expect("differential child mode must be set");
-    #[cfg(target_arch = "x86_64")]
-    let enabled = vp9dec::simd::avx2_enabled();
-    #[cfg(not(target_arch = "x86_64"))]
-    let enabled = false;
+    let enabled = cfg_select! {
+        target_arch = "x86_64" => vp9dec::simd::avx2_enabled(),
+        _ => false,
+    };
     match mode.as_str() {
         "simd" => assert!(
             enabled,

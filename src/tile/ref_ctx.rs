@@ -2,8 +2,8 @@
 //! `comp_mode`/`comp_ref`/`single_ref_p1`/`single_ref_p2` contexts. Called from
 //! `tile::mode_info::read_ref_frames`.
 
-use super::mode_info::NeighborRefInfo;
 use super::TileDecoder;
+use super::mode_info::NeighborRefInfo;
 use crate::prob_tables::{ALTREF_FRAME, GOLDEN_FRAME, LAST_FRAME};
 
 #[inline]
@@ -13,20 +13,12 @@ fn has_ref(rf: [u8; 2], target: u8) -> bool {
 
 #[inline]
 fn var_ref(rf: [u8; 2], single: bool, var_ref_idx: usize) -> u8 {
-    if single {
-        rf[0]
-    } else {
-        rf[var_ref_idx]
-    }
+    if single { rf[0] } else { rf[var_ref_idx] }
 }
 
 #[inline]
 fn single_avail_comp_mode(rf: [u8; 2], single: bool, fixed: u8) -> usize {
-    if single {
-        (rf[0] == fixed) as usize
-    } else {
-        3
-    }
+    if single { (rf[0] == fixed) as usize } else { 3 }
 }
 
 #[inline]

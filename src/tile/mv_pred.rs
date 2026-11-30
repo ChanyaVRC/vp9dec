@@ -208,13 +208,13 @@ impl TileDecoder {
             }
         }
 
-        if ref_mv_count < 2 {
-            if let Some(prev) = self.prev_mi_grid_if_enabled() {
-                // SAFETY: `use_prev_frame_mvs` requires matching frame dimensions, so
-                // `(row, col)` is within `prev`'s whole-frame grid bounds.
-                let cand = unsafe { prev.get_unchecked(row, col) };
-                Self::add_same_ref_frame_mv(cand, ref_frame, &mut ref_list_mv, &mut ref_mv_count);
-            }
+        if ref_mv_count < 2
+            && let Some(prev) = self.prev_mi_grid_if_enabled()
+        {
+            // SAFETY: `use_prev_frame_mvs` requires matching frame dimensions, so
+            // `(row, col)` is within `prev`'s whole-frame grid bounds.
+            let cand = unsafe { prev.get_unchecked(row, col) };
+            Self::add_same_ref_frame_mv(cand, ref_frame, &mut ref_list_mv, &mut ref_mv_count);
         }
 
         if ref_mv_count < 2 && different_ref_found {
@@ -237,12 +237,12 @@ impl TileDecoder {
             }
         }
 
-        if ref_mv_count < 2 {
-            if let Some(prev) = self.prev_mi_grid_if_enabled() {
-                // SAFETY: `use_prev_frame_mvs` guarantees matching dimensions for `prev`.
-                let cand = unsafe { prev.get_unchecked(row, col) };
-                self.add_diff_ref_frame_mv(cand, ref_frame, &mut ref_list_mv, &mut ref_mv_count);
-            }
+        if ref_mv_count < 2
+            && let Some(prev) = self.prev_mi_grid_if_enabled()
+        {
+            // SAFETY: `use_prev_frame_mvs` guarantees matching dimensions for `prev`.
+            let cand = unsafe { prev.get_unchecked(row, col) };
+            self.add_diff_ref_frame_mv(cand, ref_frame, &mut ref_list_mv, &mut ref_mv_count);
         }
 
         let mode_context = COUNTER_TO_CONTEXT[context_counter.min(18) as usize];

@@ -343,30 +343,18 @@ fn calc_max_log2_tile_cols(sb64_cols: u32) -> u32 {
 
 /// `read_prob()` (spec §6.2.12).
 fn read_prob(r: &mut BitReader) -> u8 {
-    if r.flag() {
-        r.f(8) as u8
-    } else {
-        255
-    }
+    if r.flag() { r.f(8) as u8 } else { 255 }
 }
 
 /// `read_delta_q()` (spec §6.2.10).
 fn read_delta_q(r: &mut BitReader) -> i32 {
-    if r.flag() {
-        r.s(4)
-    } else {
-        0
-    }
+    if r.flag() { r.s(4) } else { 0 }
 }
 
 /// `color_config()` (spec §6.2.2).
 fn parse_color_config(r: &mut BitReader, profile: u8) -> Result<ColorConfig, HeaderError> {
     let bit_depth = if profile >= 2 {
-        if r.flag() {
-            12
-        } else {
-            10
-        }
+        if r.flag() { 12 } else { 10 }
     } else {
         8
     };

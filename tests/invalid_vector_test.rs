@@ -20,8 +20,8 @@ mod common;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use vp9dec::ivf::IvfReader;
 use vp9dec::Decoder;
+use vp9dec::ivf::IvfReader;
 
 /// One expected result code per decoded packet, parsed from a `.res` sidecar (one integer per
 /// non-blank line; the first whitespace token of each line).
@@ -50,10 +50,10 @@ fn gate_one(ivf_bytes: &[u8], res: &[i32]) -> Result<(), String> {
     for (i, frame) in reader.enumerate() {
         // Past the first rejection we stop; before it, this frame must decode; at it, must fail.
         let at_reject = first_reject == Some(i);
-        if let Some(k) = first_reject {
-            if i > k {
-                break;
-            }
+        if let Some(k) = first_reject
+            && i > k
+        {
+            break;
         }
 
         let frame = match frame {

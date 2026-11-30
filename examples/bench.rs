@@ -28,8 +28,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use vp9dec::ivf::IvfReader;
 use vp9dec::Decoder;
+use vp9dec::ivf::IvfReader;
 
 const DEFAULT_ITERS: usize = 3;
 

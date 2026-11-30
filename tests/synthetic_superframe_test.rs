@@ -12,11 +12,11 @@
 mod common;
 
 use common::encoder::{
-    assemble_frame, build_keyframe_compressed_header, build_keyframe_header, encode_keyframe_tile,
-    header_size, kb, SegSpec, HEIGHT, WIDTH,
+    HEIGHT, SegSpec, WIDTH, assemble_frame, build_keyframe_compressed_header,
+    build_keyframe_header, encode_keyframe_tile, header_size, kb,
 };
-use vp9dec::prob_tables::{DC_PRED, H_PRED, V_PRED};
 use vp9dec::Decoder;
+use vp9dec::prob_tables::{DC_PRED, H_PRED, V_PRED};
 
 /// One self-contained key frame (uncompressed header + compressed header + tile data),
 /// `WIDTH x HEIGHT` (16x16, a 2x2 grid of 8x8 blocks), with `y_modes[i]` as block `i`'s

@@ -166,8 +166,8 @@ fn avx2_horiz8_matches_scalar_sample_filtering() {
         let mut thresh = [0i32; 8];
         for lane in 0..8usize {
             let elig = !xorshift32(&mut seed).is_multiple_of(5); // ~80% eligible
-                                                                 // filter_size across all three arms (TX_4X4 narrow / TX_8X8 wide8 / TX_16X16
-                                                                 // wide2), so a batch mixes narrow-, wide8- and wide16-selected lanes.
+            // filter_size across all three arms (TX_4X4 narrow / TX_8X8 wide8 / TX_16X16
+            // wide2), so a batch mixes narrow-, wide8- and wide16-selected lanes.
             let filter_size = match xorshift32(&mut seed) % 3 {
                 1 => TX_8X8,
                 2 => TX_16X16,

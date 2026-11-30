@@ -11,9 +11,9 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
+use vp9dec::Decoder;
 use vp9dec::ivf::IvfReader;
 use vp9dec::tile::FORCE_TILE_WORKERS;
-use vp9dec::Decoder;
 
 const TILE_VECTORS: [&str; 3] = [
     "vp90-2-08-tile_1x2.ivf",
