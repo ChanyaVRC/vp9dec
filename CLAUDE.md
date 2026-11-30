@@ -42,9 +42,8 @@ Before finalizing any decode-path change, run the full acceptance gate — see t
 
 ## Where to look
 
-- **Architecture & module map** → [README.md](README.md) ("Current architecture").
+- **Architecture & module map** → [README.md](README.md) ("Architecture").
 - **Public API, core output types, change-navigation, and gotchas** → the
   **`vp9dec-architecture`** skill.
 - **Design rationale, landmines, and known gaps** →
   [docs/implementation-notes.md](docs/implementation-notes.md).
-- **Deferred work** → [docs/backlog.md](docs/backlog.md).

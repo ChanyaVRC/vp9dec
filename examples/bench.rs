@@ -1,5 +1,4 @@
-//! Benchmark harness (SIMD wave 1 measurement infrastructure, see
-//! docs/implementation-notes.md "SIMD wave 1"): decodes `.ivf` files and reports wall-clock
+//! Benchmark harness: decodes `.ivf` files and reports wall-clock
 //! decode speed in megapixels/second (MP/s = sum of displayed-frame width*height / time),
 //! per-clip and aggregated, with multiple iterations to damp noise (min + median reported).
 //!

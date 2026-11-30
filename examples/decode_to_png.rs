@@ -14,7 +14,7 @@
 //!
 //! # With arguments: outputs the first displayed frame at or after the given IVF frame number
 //! # (0-indexed, in decode order) for the given vector to target/dump/<stem>_frame<N>.png
-//! # (for visually inspecting an inter-frame with motion compensation. Added in M3 second half).
+//! # (for visually inspecting an inter-frame with motion compensation).
 //! cargo run --example decode_to_png -- vp90-2-12-droppable_1 50
 //! ```
 

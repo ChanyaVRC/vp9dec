@@ -3,13 +3,11 @@
 # (vector ships only as .webm upstream, and gets remuxed to .ivf via examples/webm_to_ivf.rs).
 # Blank lines and lines starting with # are ignored.
 #
-# M4 wave 1 (2026-07-16): expanded from the original 5 curated entries to the full official
-# libvpx vp90-2-* conformance set (derived from libvpx's test/test-data.sha1), except the
-# vp90-2-tos_*/vp90-2-sintel_* movie clips (12 entries; full-length, later phase).
-# See docs/implementation-notes.md "M4 wave 1" for the full derivation and the resulting
-# sweep triage.
+# The manifest covers the full official libvpx vp90-2-* conformance set (derived from libvpx's
+# test/test-data.sha1), including the full-length vp90-2-tos_*/vp90-2-sintel_* movie clips
+# (up to 1920x800, real-content 1x2/1x4 tile columns + frame-parallel).
 #
-# invalid-* (2026-07-20): a third kind, "invalid", for libvpx's official malformed-stream
+# invalid-*: a third kind, "invalid", for libvpx's official malformed-stream
 # vectors (`kVP9InvalidFileTests`). Unlike ivf/webm, the first token is the FULL upstream
 # filename (extensions and all -- these names are irregular), and the script downloads it
 # verbatim plus its `<name>.res` sidecar (one expected libvpx decode-result code per decoded
@@ -17,10 +15,6 @@
 # `<name>.ivf.res` (the codes are per-VP9-frame, container-agnostic). These have no `.md5`,
 # so the official sweep (which pairs on `.md5`) ignores them; `tests/invalid_vector_test.rs`
 # pairs each `invalid-*.ivf` with `<ivf-name>.res` for the strict decode-result gate.
-#
-# M4 final wave (2026-07-17): the 12 vp90-2-tos_*/vp90-2-sintel_* entries deferred above are
-# added below (full-length Tears of Steel / Sintel clips, up to 1920x800, real-content
-# 1x2/1x4 tile columns + frame-parallel). See docs/implementation-notes.md "M4 final wave".
 vp90-2-00-quantizer-00 webm
 vp90-2-00-quantizer-00.webm.ivf.s5861_r01-05_b6-.v2 ivf
 vp90-2-00-quantizer-01 webm

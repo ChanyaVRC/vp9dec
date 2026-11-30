@@ -7,10 +7,10 @@ present. For vectors that upstream only ships as .webm, also remuxes to .ivf via
 MD5s are of the decoded pixel output, not the container, so they carry over unchanged).
 
 Individual download/remux failures are recorded and skipped rather than aborting the whole
-run (M4 wave 1): at ~330 manifest entries, some upstream files 404 (a vector may ship only
+run: at ~330 manifest entries, some upstream files 404 (a vector may ship only
 one container form, or lack a .md5) and some .webm files may not remux cleanly -- both are
 expected data about the vector set, not reasons to stop fetching the rest. A summary with
-every failing name is printed at the end; see docs/implementation-notes.md "M4 wave 1".
+every failing name is printed at the end.
 
 .EXAMPLE
 pwsh scripts/fetch-vectors.ps1

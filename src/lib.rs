@@ -6,7 +6,7 @@
 //! Decodes all four VP9 profiles (8/10/12-bit; 4:2:0/4:2:2/4:4:0/4:4:4), verified bit-exact
 //! against the full official conformance corpus. Runtime-detected AVX2 fast paths and
 //! tile-parallel decoding accelerate the scalar reference path without altering its output.
-//! See README.md "Current architecture" for the module map.
+//! See README.md "Architecture" for the module map.
 
 pub mod ivf;
 
@@ -764,7 +764,7 @@ impl Decoder {
         // for a superframe to result in multiple output frames"), so §8.9's per-frame Output
         // process, read in isolation, would surface every constituent whose own show_frame is
         // 1. In practice this crate's conformance oracle (libvpx, via ffmpeg -- see
-        // docs/implementation-notes.md "M4 wave 3") surfaces exactly one displayed frame per
+        // `Decoder::decode_frame`) surfaces exactly one displayed frame per
         // chunk: each shown constituent overwrites a pending-output slot, so the LAST SHOWN
         // constituent survives (spatial-SVC streams mark every layer shown; only the top layer
         // is displayed). Mirror that: only the last constituent with a decoded picture keeps

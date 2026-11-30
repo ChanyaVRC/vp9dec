@@ -1,212 +1,166 @@
 # vp9dec
 
-A fully from-scratch VP9 video decoder (Rust, zero dependency crates).
+A clean-room, zero-dependency VP9 video decoder written in Rust. It decodes all four VP9
+profiles (0–3: 8/10/12-bit, 4:2:0 / 4:2:2 / 4:4:0 / 4:4:4) and its output is bit-exact against the
+official libvpx conformance vectors, with and without AVX2 acceleration.
 
-Current release: **v0.2.0** — [crates.io](https://crates.io/crates/vp9dec) · [GitHub](https://github.com/ChanyaVRC/vp9dec) · [API docs (rustdoc)](https://chanyavrc.github.io/vp9dec/)
+[crates.io](https://crates.io/crates/vp9dec) · [GitHub](https://github.com/ChanyaVRC/vp9dec) · [API docs (rustdoc)](https://chanyavrc.github.io/vp9dec/)
 
-## Purpose
+- **Clean-room.** Decode logic comes only from the [VP9 Bitstream & Decoding Process
+  Specification v0.7](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf);
+  no other decoder's source is consulted.
+- **No dependencies.** The crate (`src/`) uses the Rust standard library only. Test tooling uses a
+  single self-referential dev-dependency that enables the `test-support` feature.
+- **Bit-exact.** All 315 MD5-checkable official test vectors decode to exactly the bytes libvpx
+  produces.
 
-vp9dec is a clean-room decoder for VP9 (a royalty-free video codec), used by
-[Noiria](https://github.com/ChanyaVRC/noiria) ([website / Wiki](https://chanyavrc.github.io/noiria-site/)).
-The decoder itself -- everything under
-`src/` -- depends on no external crates: Rust standard library only, no runtime dependencies.
-(Test tooling may use `[dev-dependencies]`; in practice the only one is a self-referential
-dev-dep on this crate for test-only encoder helpers, with no effect on a normal `cargo build`.)
+## Quick start
 
-The primary reference is the [VP9 Bitstream & Decoding Process Specification v0.7](
-https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf)
-(Google, February 22, 2017 edition). No existing OSS implementation (libvpx etc.) source code
-is consulted (clean-room implementation).
-
-## What's new in v0.2.0
-
-- **4.36x throughput speedup**: 64-bit buffered bool decoder, direct-to-plane AVX2 inter
-  prediction (`madd_epi16` + full-pel/1D fast paths), MI-level loop-filter dispatch with
-  sliding-sum wide filters, EOB-aware IDCT, fast token/DC-only decode, skip-inter fast paths,
-  and a persistent pure-`std` worker thread pool.
-- **46–50% lower peak heap**: compacted `MiInfo` (96B → 24B), packed `u8` 8-bit DPB storage
-  with direct AVX2 widening, zero-copy direct-write tile-column workers, lazy `Counts`/scratch
-  allocation, and smart frame-buffer pooling with down-resize pruning.
-- **Soundness & API hardening**: fixed `MaybeUninit` UB, hardened `ThreadPool`/wavefront
-  concurrency with documented `unsafe` invariants, added `Display`/`std::error::Error` for
-  errors, and eliminated production `.unwrap()` calls.
-- **Full-codebase review fixes (V-1..V-10)**: configurable pre-allocation `DecoderLimits` /
-  `Decoder::with_limits`, default `pub(crate)` internal visibility with `test-support`
-  soundness gating, spec-legal (§9.2.3) trailing zero padding, deferred persistent-state
-  commits on error, and graceful sequential fallback if worker thread spawning fails.
-
-## Current architecture
-
-### Public API
-
-- `Decoder`: a stateful decoder for one VP9 stream (VP9 carries reference frames, probability
-  tables, and other state across frames -- see the doc comment on `Decoder` in `src/lib.rs` for
-  the full list). `Decoder::new()` (or `Decoder::with_limits(DecoderLimits)` to bound frame
-  dimensions and luma samples before allocation), then repeated calls to
-  `Decoder::decode_frame(&mut self, chunk: &[u8]) -> Result<Vec<DecodedFrame>, DecodeError>`,
-  one call per container chunk (e.g. one IVF frame), in bitstream/decode order. A chunk may pack
-  more than one VP9 frame via the "superframe" mechanism (e.g. a hidden altref frame followed by
-  a visible frame); `decode_frame` splits it internally and returns one `DecodedFrame` per
-  constituent VP9 frame, in order.
-- `DecodedFrame { info: Option<FrameDecodeInfo>, frame: Option<Frame> }`: `info` is `None` only
-  for a `show_existing_frame` chunk (no uncompressed header is parsed on that path); `frame` is
-  `None` for a hidden frame (`show_frame == 0`).
-- `Frame { width, height, bit_depth, subsampling_x, subsampling_y, y, u, v }`: one decoded
-  picture, cropped to display size. Each plane is a `PlaneData` (`enum { U8(Vec<u8>),
-  U16(Vec<u16>) }`, row-major): 8-bit streams decode to `U8`, 10/12-bit (profile 2/3) to `U16`.
-- `FrameDecodeInfo`: read-only per-frame decode statistics (`intra_only`, `frame_is_intra`,
-  `reset_frame_context`, `segmentation_enabled`, `seg_features_active`), for observation only --
-  no effect on decode behavior.
-- `DecodeError`: `Header`/`CompressedHeader`/`Tile` (wrapping the crate-root re-exported
-  `HeaderError`/`CompressedHeaderError`/`TileError` parse-layer errors; `BoolCoderError` is
-  also re-exported), `TruncatedFrame`, `MissingReferenceFrame`. Implements `Display` and
-  `std::error::Error`.
-- `ivf`: the only other public module -- `IvfReader`/`IvfHeader`/`IvfFrame`/`IvfError` for
-  reading an IVF container, and `write_ivf(...)` for the inverse.
-
-### Module map
-
-The decode pipeline in data-flow order. Internal modules are `pub(crate)` by default (a subset
-is exposed as `#[doc(hidden)] pub` strictly under `feature = "test-support"` for the
-integration test suite, plus `bench_timing` for `examples/bench.rs`), and each module's doc
-comment cites the exact spec sections it implements.
-
-- **`bit_reader` / `bool_coder`** -- the plain uncompressed-header bit reader and VP9's
-  arithmetic (bool) decoder (the latter drives the compressed header and all tile data).
-- **`header` / `compressed_header`** -- uncompressed- and compressed-header parsing; the 4
-  frame-context probability slots (`FrameContextStore`) and cross-frame `PersistentState`.
-- **`tile` + `tile/{mode_info, ref_ctx, mv_pred, residual, parallel}`** -- the tile-decode hub:
-  partition/block decode, mode & MV syntax, neighbor contexts, MV prediction, and `residual`
-  (per-plane prediction + token decode + reconstruction + the per-frame dequant table).
-  `tile/parallel` decodes a multi-tile-column frame (with exactly one tile row) on the
-  persistent pure-`std` `thread_pool` (falling back sequentially if thread spawning fails),
-  writing disjoint tile columns directly into the frame planes with zero strip copies;
-  other tilings decode sequentially.
-- **`predict` / `transform` / `quant` / `scan`** -- intra prediction and inter motion
-  compensation; the inverse DCT/ADST/WHT transforms; dequantization; coefficient scan orders.
-- **`loop_filter`** -- the deblocking filter, applied once per frame after tile decode, with
-  wavefront parallelization across superblock rows (`wavefront_filter_planes`).
-- **`simd` + `simd/{inter, intra, loop_filter, transform}`** (`x86_64`-only, runtime-detected
-  and force-disabled with `VP9DEC_NO_SIMD=1`) -- zero-dependency AVX2 kernels across all bit
-  depths (8/10/12-bit):
-  - `src/simd/inter.rs`: unscaled and reference-scaled (and edge-clamping) inter prediction.
-  - `src/simd/intra.rs`: `DC_PRED` (all 4 availability variants), `V_PRED`, `H_PRED`, `TM_PRED`,
-    and constant fill across 4/8/16/32 block sizes.
-  - `src/simd/loop_filter.rs`: both horizontal and vertical deblocking edges.
-  - `src/simd/transform.rs`: `DCT_DCT`, ADST combinations, and lossless 4x4 WHT (`iwht4x4`)
-    inverse transforms with fused reconstruction.
-- **`dpb` / `superframe`** -- the 8-slot reference-frame buffer (storing 8-bit references as
-  packed `u8` with direct AVX2 widening; also serves `show_existing_frame`) and superframe
-  splitting.
-- **`common` / `subpel` / `mv_ref_tables` / `prob_tables`** -- shared constant tables (default
-  probabilities, decode trees, subpel filters, MV-ref tables) with no decode logic of their own.
-- **`test_support`** (feature-gated) -- encoder-side mirrors of the bit/bool coders, used to
-  hand-build synthetic bitstreams for round-trip tests; never in a normal build.
-
-### Current decode support
-
-**All four VP9 profiles**: 8/10/12-bit depth and 4:2:0 / 4:2:2 / 4:4:0 / 4:4:4 chroma
-subsampling. Key frames, intra-only frames, and inter frames; full segmentation (segment-id
-decode including temporal prediction, and all four `SEG_LVL_*` features); superframes;
-`show_existing_frame`. 10/12-bit output is exposed via `PlaneData::U16` on the decoded `Frame`.
-
-## Status / limitations
-
-The full official-vector sweep is complete across all profiles: **315/315 MD5-checkable vectors
-decode bit-exact**, both with SIMD enabled and forced scalar. To reproduce, fetch the corpus
-with `scripts/fetch-vectors.{sh,ps1}`, then run:
-
-```sh
-RUST_MIN_STACK=16777216 cargo test --release --test sweep_test official_vector_sweep -- --nocapture
+```toml
+[dependencies]
+vp9dec = "0.2"
 ```
 
-### What's proven (verified against an external oracle, not just this crate's own tests)
+Decode an IVF file frame by frame:
 
-| Area | Evidence |
+```rust
+use vp9dec::ivf::IvfReader;
+use vp9dec::{Decoder, PlaneData};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("input.ivf")?;
+    let mut decoder = Decoder::new();
+
+    for chunk in IvfReader::new(&bytes)? {
+        // One call per container chunk, in decode order.
+        for decoded in decoder.decode_frame(chunk?.data)? {
+            // Hidden frames (e.g. altref) have no picture to show.
+            if let Some(frame) = decoded.frame {
+                println!("{}x{} @ {}-bit", frame.width, frame.height, frame.bit_depth);
+                match &frame.y {
+                    PlaneData::U8(luma) => { /* 8-bit samples, row-major */ let _ = luma; }
+                    PlaneData::U16(luma) => { /* 10/12-bit samples */ let _ = luma; }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+For untrusted input, bound memory before any allocation happens with
+`Decoder::with_limits(DecoderLimits { max_luma_samples, max_width, max_height })`.
+
+## Public API
+
+| Item | Purpose |
 | --- | --- |
-| Key frame + inter frame decode, motion compensation, probability adaptation, DPB, loop filter, tiles (1x1 through 4x4), superframes, `show_existing_frame`, frame-parallel-mode streams, mid-stream resize, intra-only frames, SVC | The full official sweep: 315/315 vectors, every displayed frame bit-exact against the official `.ivf.md5` |
-| All four profiles: 8/10/12-bit depth, 4:2:0 / 4:2:2 / 4:4:0 / 4:4:4 subsampling | The profile 1/2/3 official vectors (`vp91-2-04-yuv{422,440,444}`, `vp92-2-20-{10,12}bit-yuv420`, `vp93-2-20-{10,12}bit-yuv{422,440,444}`) all decode bit-exact in the sweep (10/12-bit MD5 over the 16-bit LE output, per libvpx convention) |
-| Reference-frame scaling (spec §8.5.2.3, a reference whose size differs from the current frame) | Verified end-to-end by the sweep: the SVC vectors (`vp90-2-22-svc_1280x720_*`, 2:1 inter-layer scaling), the resize families (`vp90-2-05/14/18/21-*resize*`, scaling across mid-stream size changes), and `vp90-2-13-largescaling` all decode bit-exact |
-| Segmentation: seg-id decode, `SEG_LVL_ALT_Q` | Included in the `vp90-2-15-segkey*` bit-exact matches in the sweep |
-| Segmentation: `SEG_LVL_ALT_L`, `SEG_LVL_REF_FRAME`, `SEG_LVL_SKIP` (no official vector exists for these -- see below) | Synthetic round-trip vectors (`tests/synthetic_seg_test.rs`) cross-decoded byte-identically by two independent third-party VP9 decoders (ffmpeg's `libvpx-vp9` and its native `vp9`), 8/8 `[xdecode]` checks (4 scenarios x 2 decoders) |
-| Loop filter, including the `SEG_LVL_ALT_L` level-override path and the frame-level `loop_filter_level == 0` gate | Exercised by the whole sweep; the `SEG_LVL_ALT_L` and level-0-gate synthetic vectors additionally pin exact hand-derived pixel values (not just "output changed") that match both ffmpeg decoders |
-| Profile-3 HBD multi-tile output (a combination too wide for the official HBD vectors) | A conformant synthetic 512x64 10-bit 4:4:4 key frame (`tests/synthetic_hbd_tile_test.rs`) produces exact split-plane values, matches forced-sequential tile decode, and cross-decodes byte-identically with ffmpeg's `libvpx-vp9` and native `vp9` decoders |
-| Malformed-input rejection at libvpx parity | The official libvpx `invalid-*` corpus (`kVP9InvalidFileTests`): `tests/invalid_vector_test.rs` decodes each vector packet by packet and requires an `Err` at exactly the packet libvpx's `.res` sidecar first rejects -- 21/21. (`tests/robustness_test.rs` separately fuzzes for no-panic-on-arbitrary-corruption.) |
+| `Decoder` | Stateful decoder for one VP9 stream (reference frames, probability contexts and other cross-frame state live inside it). `Decoder::new()` / `Decoder::with_limits(DecoderLimits)`, then `decode_frame(&mut self, chunk: &[u8]) -> Result<Vec<DecodedFrame>, DecodeError>`. |
+| `DecoderLimits` | Pre-allocation limits: `max_luma_samples` (default `1 << 27`), `max_width`, `max_height`. |
+| `DecodedFrame` | One constituent VP9 frame of a chunk: `info: Option<FrameDecodeInfo>` (`None` only for `show_existing_frame`) and `frame: Option<Frame>` (`None` for hidden frames). |
+| `Frame` | A picture cropped to display size: `width`, `height`, `bit_depth`, `subsampling_x/y`, and `y` / `u` / `v` planes. |
+| `PlaneData` | `U8(Vec<u8>)` for 8-bit streams, `U16(Vec<u16>)` for 10/12-bit streams; row-major. |
+| `FrameDecodeInfo` | Read-only per-frame statistics (`intra_only`, `frame_is_intra`, `reset_frame_context`, `segmentation_enabled`, `seg_features_active`). |
+| `DecodeError` | `Header`, `CompressedHeader`, `Tile`, `TruncatedFrame`, `MissingReferenceFrame`. Implements `Display` and `std::error::Error`. |
+| `ivf` | `IvfReader` / `IvfHeader` / `IvfFrame` / `IvfError` to read an IVF container, and `write_ivf` to write one. |
 
-Internal regression coverage additionally compares exact SIMD and forced-scalar reports for 27
-generated conformant scenarios in isolated processes (`tests/simd_scalar_differential_test.rs`).
-`tests/structured_fuzz_test.rs` preserves uncompressed headers, prior chunks, superframe indexes,
-and tile partitioning while mutating compressed-header or tile entropy suffixes, complementing
-the arbitrary-corruption fuzz.
+A chunk may be a *superframe* holding several VP9 frames (for example a hidden altref frame plus a
+visible frame). `decode_frame` splits it and returns one `DecodedFrame` per constituent frame, in
+order. When several constituents are marked shown (spatial SVC), only the last keeps its `frame`,
+matching libvpx. If a chunk fails, a failing frame does not commit its persistent state.
 
-### Known limits
+## Capabilities
 
-| Limit | Detail |
+- **Profiles 0–3**, 8/10/12-bit, all four chroma subsamplings.
+- Key, intra-only and inter frames; compound prediction; reference scaling (SVC and mid-stream
+  resize); multiple tiles; frame-parallel-mode streams; `show_existing_frame`; superframes.
+- Full segmentation (segment-id decode with temporal prediction and all four `SEG_LVL_*` features).
+- **AVX2 on x86_64**, runtime-detected: inter prediction, loop filter, all inverse transforms,
+  and the `DC` / `V` / `H` / `TM` intra modes, at every bit depth. Other targets and the six
+  directional intra modes (`D45`..`D207`) use the bit-exact scalar path. Set `VP9DEC_NO_SIMD=1` to
+  force scalar everywhere.
+- **Multi-threaded** with std threads only: frames with several tile columns (and one tile row)
+  decode one tile column per worker, and the loop filter runs as a wavefront across superblock
+  rows. If threads cannot be spawned the decoder falls back to sequential decode.
+- **Robust against malformed input:** every official `invalid-*` vector is rejected at the same
+  packet libvpx rejects it, and decoding arbitrary corrupted data returns an error instead of
+  panicking.
+
+## Architecture
+
+The decode pipeline, in data-flow order. Internal modules are `pub(crate)`; a subset is exposed
+as `#[doc(hidden)] pub` only under the `test-support` feature for the integration tests. Each
+module's doc comment cites the spec sections it implements.
+
+| Module | Role |
 | --- | --- |
-| Only the 6 directional intra modes (`D45`..`D207`) stay scalar | On `x86_64`, AVX2 covers inter prediction (unscaled and reference-scaled / reference-edge clamping), both loop-filter directions (paired with wavefront parallelization), every inverse transform (`DCT_DCT`, ADST combinations, and lossless 4x4 WHT `iwht4x4` with fused reconstruction), and the high-frequency intra modes (`DC_PRED` all 4 variants, `V_PRED`, `H_PRED`, `TM_PRED`, and constant fill across 4/8/16/32 and 8/10/12-bit). Only the 6 directional intra modes (`D45`..`D207`) remain on the bit-exact scalar fallback. |
-| No aarch64 NEON kernels | Non-x86 targets use the bit-exact scalar fallback. A NEON mirror is intentionally conditional on a concrete aarch64 deployment and workload; there is no such target in scope today. |
-| 19 corpus clips ship no upstream `.md5` | The 7 `vp90-2-bbb_*` and 12 `vp90-2-tos_*`/`vp90-2-sintel_*` movie clips ship only a `.webm` upstream (libvpx uses them for its own perf tests, not md5 conformance), so the sweep cannot MD5-check them; the fetch scripts still download/remux them, and they are excluded from the sweep's 315. They are instead cross-checked against ffmpeg's `libvpx-vp9`: the 12 tos/sintel clips (full-length movies, up to 1920x800) in full (all 268,832 displayed frames byte-identical), and the 7 bbb clips as a spot-check (first 1000 frames each, `tests/bbb_cross_check.rs`). |
+| `lib.rs` | Public API: `Decoder`, `Frame`, errors; per-frame orchestration and cross-frame state. |
+| `ivf` | IVF container reader / writer (public). |
+| `superframe` | Splits a chunk into its constituent VP9 frames. |
+| `bit_reader`, `bool_coder` | Plain bit reader for the uncompressed header; the arithmetic (bool) decoder for the compressed header and tile data. |
+| `header`, `compressed_header` | Uncompressed / compressed header parsing; the four probability-context slots and cross-frame persistent state. |
+| `tile`, `tile/{mode_info, ref_ctx, mv_pred, residual, parallel}` | Tile decode: partitions, mode info, neighbour contexts, MV prediction, and residual (token decode, dequantization, per-plane prediction and reconstruction). `parallel` decodes tile columns on the worker pool. |
+| `predict`, `transform`, `quant`, `scan`, `subpel` | Intra prediction and inter motion compensation; inverse DCT / ADST / WHT; dequantization; scan orders; sub-pixel filters. |
+| `loop_filter` | Deblocking filter, applied once per frame after tile decode, wavefront-parallel over superblock rows. |
+| `simd`, `simd/{inter, intra, loop_filter, transform}` | x86_64 AVX2 kernels with runtime detection (`VP9DEC_NO_SIMD=1` disables). |
+| `dpb`, `framebuffer`, `counts` | The 8-slot reference-frame buffer (8-bit references stored packed as `u8`), frame/plane buffers and pooling, and syntax counters for probability adaptation. |
+| `thread_pool` | Persistent std-only worker pool shared by tile decode and the loop filter. |
+| `common`, `mv_ref_tables`, `prob_tables` | Shared constants and default probability tables; no decode logic. |
+| `bench_timing` | Optional per-stage timing used by `examples/bench.rs` (feature `bench-timing`). |
+| `test_support` | Encoder-side mirrors of the bit / bool coders for building synthetic test streams (feature `test-support`). |
 
-## Tests & verification
+## Testing and examples
 
 ```sh
-cargo test                 # unit + integration tests
+cargo test                       # unit + integration tests; corpus-dependent tests skip if absent
+cargo test --features test-support
 cargo clippy --all-targets
 cargo fmt --check
-
-# Optional bounded structure-aware fuzz campaign (release recommended).
-VP9DEC_FUZZ_LONG_ITERS=10000 cargo test --release --test structured_fuzz_test -- --nocapture
 ```
 
-`cargo test` runs the library's unit tests plus the integration tests under `tests/`. Anything
-that needs the conformance corpus (`conformance_test`, `sweep_test`) or ffmpeg
-(`synthetic_seg_test`'s cross-decode) skips cleanly when those aren't present, so the default run
-stays green without any downloads.
-
-### CI
-
-GitHub Actions (`.github/workflows/ci.yml`) runs `cargo fmt --all --check` and
-`cargo clippy --all-targets`, plus both debug and `--release` (`opt-level=3`) builds and tests
-across Linux (`ubuntu-latest`) and Windows (`windows-latest`) in both SIMD auto-detected and
-forced-scalar (`VP9DEC_NO_SIMD=1`) configurations, as well as native Arm64
-(`ubuntu-24.04-arm`, debug and `--release`).
-
-### Getting the test vectors
-
-Test vectors and their `.ivf.md5` files aren't committed (excluded via `.gitignore`). Fetch them
-before running the conformance checks for real -- both scripts are idempotent and manifest-driven
-(`scripts/vectors.txt`, the full official corpus, ~3.5 GB), downloading each vector and remuxing
-the `.webm`-only ones to `.ivf` (no re-encode):
+**Conformance vectors** are not committed. Fetch the official corpus (about 3.5 GB, idempotent)
+and run the full sweep in release mode:
 
 ```sh
 bash scripts/fetch-vectors.sh      # or: pwsh scripts/fetch-vectors.ps1
+RUST_MIN_STACK=16777216 cargo test --release --test sweep_test official_vector_sweep -- --nocapture   # 315/315
+VP9DEC_NO_SIMD=1 RUST_MIN_STACK=16777216 cargo test --release --test sweep_test official_vector_sweep -- --nocapture
 ```
 
-With the corpus present, the full sweep (the `315/315` above) runs via the release-only command
-in Status / limitations; the default `cargo test` skips it and stays fast.
+Vectors are read from `tests/vectors/`; set `VP9DEC_VECTORS_DIR` to use a corpus stored elsewhere.
+Each displayed frame is compared with the vector's `.ivf.md5` (10/12-bit output is hashed as
+16-bit little-endian, the libvpx convention).
 
-### External cross-decode (ffmpeg)
+Beyond the official sweep, the test suite includes:
 
-ffmpeg is not a dependency, but its `libvpx-vp9` and native `vp9` decoders act as independent
-oracles for the synthetic segmentation vectors (`tests/synthetic_seg_test.rs`, covering
-`SEG_LVL_ALT_L`/`REF_FRAME`/`SKIP` -- features no official vector exercises). The cross-decode
-test finds ffmpeg via `$VP9DEC_FFMPEG` or `PATH` and skips cleanly if it's absent:
+- `invalid_vector_test`: the 21 official `invalid-*` vectors must fail at the packet libvpx fails.
+- `robustness_test`, `structured_fuzz_test`: no panics on corrupted input (set
+  `VP9DEC_FUZZ_LONG_ITERS=10000` for a longer campaign).
+- `simd_scalar_differential_test`: 27 generated scenarios decoded with and without SIMD in separate
+  processes must match exactly.
+- `synthetic_*` tests: hand-built streams for features without an official vector (segmentation
+  `ALT_L` / `REF_FRAME` / `SKIP`, scaled references, high-bit-depth multi-tile, superframes),
+  cross-decoded against ffmpeg's `libvpx-vp9` and native `vp9` decoders when ffmpeg is available
+  (`VP9DEC_FFMPEG=/path/to/ffmpeg` or on `PATH`; skipped otherwise).
+- `bbb_cross_check`: spot-checks the 7 `bbb` clips (which ship no upstream MD5) against ffmpeg.
+
+**Examples**
 
 ```sh
-VP9DEC_FFMPEG=/path/to/ffmpeg cargo test --test synthetic_seg_test synthetic_streams_cross_decode_against_ffmpeg -- --nocapture
+cargo run --example decode_to_png -- vp90-2-12-droppable_1 50   # dump a frame to target/dump/*.png
+cargo run --release --example bench                               # decode speed in MP/s
+cargo run --release --features bench-timing --example bench -- --stages   # per-stage breakdown
+cargo run --example webm_to_ivf -- in.webm out.ivf                # remux WebM to IVF (no re-encode)
 ```
 
-### PNG dump (for visual inspection)
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, and debug and `--release` builds and tests on
+Linux, Windows and native Arm64, with SIMD auto-detected and forced off.
 
-`cargo run --example decode_to_png [-- <vector> <ivf-frame>]` decodes an `.ivf` and writes a
-BT.601 RGB PNG to `target/dump/` (with its own from-scratch, dependency-free PNG encoder).
+## Documentation
 
-## History
-
-[docs/history.md](docs/history.md) is a concise milestone-by-milestone record of how the
-decoder was built (M1 through v0.2.0). Still-relevant design rationale, landmines, and
-known gaps are in [docs/implementation-notes.md](docs/implementation-notes.md); the detailed,
-change-by-change history is in the git log.
+- [docs/implementation-notes.md](docs/implementation-notes.md): current design decisions,
+  bit-exactness landmines and `unsafe` invariants, and known limits.
+- [API reference (rustdoc)](https://chanyavrc.github.io/vp9dec/) or `cargo doc --open`.
 
 ## License
 
