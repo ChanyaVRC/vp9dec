@@ -1,8 +1,8 @@
-//! Synthetic coverage for the M4 wave 3 fix: within one container chunk (superframe), only the
+//! Synthetic coverage for superframe output selection: within one container chunk (superframe), only the
 //! LAST constituent frame's pixels may surface as `DecodedFrame::frame`, even when an earlier
 //! constituent's own `show_frame` is also 1 (spec §5.26 permits multiple output frames per
 //! superframe, but this crate's conformance oracle -- libvpx, via ffmpeg -- does not produce
-//! them; see `docs/implementation-notes.md`, "M4 wave 3").
+//! them; see `docs/implementation-notes.md`).
 //!
 //! Reuses `tests/common/encoder.rs`'s keyframe builder (both constituents are independent key
 //! frames -- `build_keyframe_header` always signals `show_frame = 1` -- so no inter/reference

@@ -1,4 +1,4 @@
-//! Full official-vector sweep (M4 wave 1): scans every `tests/vectors/*.ivf` that has a
+//! Full official-vector sweep: scans every `tests/vectors/*.ivf` that has a
 //! matching `.ivf.md5` (fetched via `scripts/fetch-vectors.{sh,ps1}` from the manifest in
 //! `scripts/vectors.txt`) and, for each, decodes every IVF chunk through one [`Decoder`],
 //! MD5-checking each displayed frame's I420 bytes.
@@ -6,10 +6,9 @@
 //! Unlike `conformance_test.rs` (which asserts bit-exactness for 5 hand-curated vectors and
 //! panics with a detailed diff on the first mismatch), this is a triage tool: one vector's
 //! decode error, MD5 mismatch, or even a panic must not stop the sweep from covering the
-//! rest, so every failure mode is caught and recorded rather than propagated. See
-//! docs/implementation-notes.md "M4 wave 1" for the original failure categorization.
+//! rest, so every failure mode is caught and recorded rather than propagated.
 //!
-//! The whole corpus now passes (315/315), so this is NOT `#[ignore]`d -- but it runs only in a
+//! The whole corpus passes (315/315), so this is NOT `#[ignore]`d -- but it runs only in a
 //! **release** build with the **full corpus present**, so it enforces conformance in CI /
 //! `cargo test --release` without slowing routine debug `cargo test` (debug decode is ~10x
 //! slower). A debug build or a partial checkout skips cleanly; the curated + profile-1-3

@@ -570,9 +570,8 @@ fn seg_lvl_alt_l_loop_filter_level_change_is_observable() {
 // ===========================================================================================
 // Test: frame-level loop_filter_level == 0 must skip the loop filter outright (spec §8.1 step
 // 2), even though loop_filter_delta_enabled can still make build_lvl_lookup's per-block level
-// (spec §8.8.1) nonzero via loop_filter_ref_deltas. See docs/implementation-notes.md's "M4 wave
-// 2" entry for the full root-cause writeup (this pins the fix for a real category-A sweep
-// failure, `vp90-2-00-quantizer-00..07`/`vp90-2-13-largescaling`).
+// (spec §8.8.1) nonzero via loop_filter_ref_deltas. Official vectors that exercise this:
+// `vp90-2-00-quantizer-00..07` and `vp90-2-13-largescaling`.
 // ===========================================================================================
 
 /// Same V_PRED/H_PRED 127/129-edge key frame as `build_skip_ref_frames`'s keyframe (segmentation

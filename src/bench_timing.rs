@@ -1,5 +1,5 @@
 //! Per-stage wall-clock accounting for `examples/bench.rs`'s `--stages` breakdown
-//! (the measurement infrastructure summarized under M5 in `docs/history.md`).
+//! (compiled in only with the `bench-timing` feature).
 //!
 //! Call sites (`src/lib.rs::decode_one_frame`, `src/tile/residual.rs`) hold a
 //! [`StageTimer`] for the duration of a stage; on drop it adds the elapsed time to a

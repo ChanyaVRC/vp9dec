@@ -58,7 +58,7 @@ kernel, or module move must not alter a single output byte of any 8-bit decode.
 - `cargo fmt --check` clean.
 - `docs/implementation-notes.md` is updated only if the change adds a still-relevant landmine,
   non-obvious rationale, or known gap — keep it concise (resolved-bug detail lives in git
-  history, not the notes). Deferred work goes in `docs/backlog.md`.
+  history, not the notes).
 
 ## Principle: empirical bit-exactness beats static reasoning
 
