@@ -210,7 +210,10 @@ impl PersistentState {
 /// A parsed uncompressed frame header.
 // `New` is the overwhelmingly common path and is consumed immediately by the decoder; boxing it
 // would add one heap allocation to every newly decoded frame merely to shrink this transient enum.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "New is the hot transient variant; boxing adds a per-frame allocation"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameHeader {
     /// `show_existing_frame == 1`. No new decode is performed; the frame at the given index is displayed.

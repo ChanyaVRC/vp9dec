@@ -8,8 +8,10 @@ use super::{MiInfo, Mv, TileDecoder};
 use crate::bool_coder::BoolDecoder;
 use crate::common::{INTRA_FRAME, get_uv_tx_size as common_get_uv_tx_size};
 use crate::header::{MAX_SEGMENTS, SegmentationParams};
-use crate::predict::predict_intra as predict_intra_block;
-use crate::predict::{InterPredictParams, RefPlaneView, predict_inter};
+use crate::predict::{
+    BlockRect, InterPredictParams, IntraPredictParams, RefPlaneView, predict_inter,
+    predict_intra as predict_intra_block,
+};
 use crate::prob_tables::{
     BLOCK_8X8, CAT_PROBS, COEFBAND_4X4, DCT_VAL_CATEGORY6, ENERGY_CLASS, EXTRA_BITS, LAST_FRAME,
     NUM_4X4_BLOCKS_HIGH_LOOKUP, NUM_4X4_BLOCKS_WIDE_LOOKUP, ONE_TOKEN, SS_SIZE_LOOKUP, TOKEN_TREE,
@@ -47,6 +49,25 @@ pub(super) fn build_dequant_table(
     table
 }
 
+/// Per-plane block origin (in pixels) and size (in 4x4 units) for inter prediction.
+#[derive(Clone, Copy)]
+struct PlaneBlockLayout {
+    base_x: u32,
+    base_y: u32,
+    num4x4w: u32,
+    num4x4h: u32,
+}
+
+/// Transform block location and transform configuration for token decode + reconstruction.
+#[derive(Clone, Copy)]
+struct TxBlockSpec {
+    plane: usize,
+    start_x: usize,
+    start_y: usize,
+    tx_sz: u8,
+    tx_type: TxType,
+}
+
 impl TileDecoder {
     /// `get_uv_tx_size( )` (spec §6.4.22).
     fn get_uv_tx_size(&self, mi_size: u8, tx_size: u8) -> u8 {
@@ -61,25 +82,23 @@ impl TileDecoder {
     }
 
     /// `residual( )` (spec §6.4.21). The return value is `EobTotal` (spec §6.4.4).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn residual(
         &mut self,
         r: &mut BoolDecoder,
-        row: u32,
-        col: u32,
+        pos: (u32, u32),
         info: &MiInfo,
         block_mvs: Option<&[[Mv; 4]; 2]>,
         avail_u: bool,
         avail_l: bool,
-        is_inter: bool,
     ) -> u32 {
+        let (row, col) = pos;
+        let is_inter = info.ref_frame0() != INTRA_FRAME;
         let mi_size = info.mi_size();
         let tx_size = info.tx_size();
         let skip = info.skip();
         let y_mode = info.y_mode();
         let uv_mode = info.uv_mode();
         let sub_modes = info.sub_modes();
-        let segment_id = info.segment_id();
         let bsize = mi_size.max(BLOCK_8X8);
         let mut eob_total = 0u32;
 
@@ -104,7 +123,16 @@ impl TileDecoder {
 
             if is_inter {
                 self.predict_inter_for_plane(
-                    plane, row, col, info, block_mvs, base_x, base_y, num4x4w, num4x4h,
+                    plane,
+                    pos,
+                    info,
+                    block_mvs,
+                    PlaneBlockLayout {
+                        base_x,
+                        base_y,
+                        num4x4w,
+                        num4x4h,
+                    },
                 );
                 if skip {
                     let bx = (base_x >> 2) as usize;
@@ -144,41 +172,37 @@ impl TileDecoder {
                             );
                             predict_intra_block(
                                 &mut self.planes[plane],
-                                start_x as usize,
-                                start_y as usize,
-                                have_left,
-                                have_above,
-                                not_on_right,
-                                tx_sz,
-                                mode,
-                                pred_max_x,
-                                pred_max_y,
-                                self.bit_depth,
+                                IntraPredictParams {
+                                    x: start_x as usize,
+                                    y: start_y as usize,
+                                    have_left,
+                                    have_above,
+                                    not_on_right,
+                                    tx_size: tx_sz,
+                                    mode,
+                                    max_x: pred_max_x,
+                                    max_y: pred_max_y,
+                                    bit_depth: self.bit_depth,
+                                },
                             );
                         }
 
                         if !skip {
-                            let tx_type = self.compute_tx_type(
-                                plane,
-                                tx_sz,
-                                mi_size,
-                                y_mode,
-                                &sub_modes,
-                                block_idx as usize,
-                                is_inter,
-                            );
+                            let tx_type =
+                                self.compute_tx_type(plane, tx_sz, info, block_idx as usize);
                             let _t = crate::bench_timing::StageTimer::start(
                                 crate::bench_timing::Stage::TokenDequantTransform,
                             );
                             nonzero = self.tokens_and_reconstruct(
                                 r,
-                                plane,
-                                start_x as usize,
-                                start_y as usize,
-                                tx_sz,
-                                tx_type,
-                                is_inter,
-                                segment_id,
+                                TxBlockSpec {
+                                    plane,
+                                    start_x: start_x as usize,
+                                    start_y: start_y as usize,
+                                    tx_sz,
+                                    tx_type,
+                                },
+                                info,
                             );
                         }
                     }
@@ -205,19 +229,21 @@ impl TileDecoder {
     /// `(y * num4x4w + x)` is bit-exact-correct as written -- a plausible, spec-grounded
     /// "correction" to it once regressed the official 4:2:2 vector (see
     /// docs/implementation-notes.md); verify against the sweep before touching it.
-    #[allow(clippy::too_many_arguments)]
     fn predict_inter_for_plane(
         &mut self,
         plane: usize,
-        row: u32,
-        col: u32,
+        pos: (u32, u32),
         info: &MiInfo,
         block_mvs: Option<&[[Mv; 4]; 2]>,
-        base_x: u32,
-        base_y: u32,
-        num4x4w: u32,
-        num4x4h: u32,
+        layout: PlaneBlockLayout,
     ) {
+        let (row, col) = pos;
+        let PlaneBlockLayout {
+            base_x,
+            base_y,
+            num4x4w,
+            num4x4h,
+        } = layout;
         let _t = crate::bench_timing::StageTimer::start(crate::bench_timing::Stage::InterPredict);
         let ref_frame = info.ref_frame();
         let mi_size = info.mi_size();
@@ -264,10 +290,12 @@ impl TileDecoder {
                     predict_inter(
                         &mut self.planes[plane],
                         plane,
-                        (base_x + 4 * x) as usize,
-                        (base_y + 4 * y) as usize,
-                        4,
-                        4,
+                        BlockRect {
+                            x: (base_x + 4 * x) as usize,
+                            y: (base_y + 4 * y) as usize,
+                            w: 4,
+                            h: 4,
+                        },
                         block_idx,
                         &inter_params,
                     );
@@ -279,10 +307,12 @@ impl TileDecoder {
             predict_inter(
                 &mut self.planes[plane],
                 plane,
-                base_x as usize,
-                base_y as usize,
-                (num4x4w * 4) as usize,
-                (num4x4h * 4) as usize,
+                BlockRect {
+                    x: base_x as usize,
+                    y: base_y as usize,
+                    w: (num4x4w * 4) as usize,
+                    h: (num4x4h * 4) as usize,
+                },
                 0,
                 &inter_params,
             );
@@ -290,34 +320,25 @@ impl TileDecoder {
     }
 
     /// The part of `get_scan( )` (spec §6.4.25) that determines `TxType`.
-    #[allow(clippy::too_many_arguments)]
-    fn compute_tx_type(
-        &self,
-        plane: usize,
-        tx_sz: u8,
-        mi_size: u8,
-        y_mode: u8,
-        sub_modes: &[u8; 4],
-        block_idx: usize,
-        is_inter: bool,
-    ) -> TxType {
+    fn compute_tx_type(&self, plane: usize, tx_sz: u8, info: &MiInfo, block_idx: usize) -> TxType {
         if plane > 0 || tx_sz == TX_32X32 {
             TxType::DctDct
         } else if tx_sz == TX_4X4 {
+            let is_inter = info.ref_frame0() != INTRA_FRAME;
             if self.lossless || is_inter {
                 TxType::DctDct
             } else {
-                let mode = if mi_size < BLOCK_8X8 {
-                    sub_modes[block_idx]
+                let mode = if info.mi_size() < BLOCK_8X8 {
+                    info.sub_modes()[block_idx]
                 } else {
-                    y_mode
+                    info.y_mode()
                 };
                 mode2txfm_map(mode)
             }
         } else {
             // When is_inter, y_mode takes NEARESTMV..NEWMV (10..13), and mode2txfm_map maps
             // all of these to DctDct (spec §10.2).
-            mode2txfm_map(y_mode)
+            mode2txfm_map(info.y_mode())
         }
     }
 
@@ -362,7 +383,6 @@ impl TileDecoder {
     /// Reconstructs a DC-only `DCT_DCT` transform block (`eob == 1`, `!lossless`): for every
     /// size `4x4..32x32` and all bit depths `8/10/12`, the 2D inverse DCT of `[dq0, 0, ...]`
     /// collapses to a uniform residual `round2(round2(round2(dq0 * 11585, 14) * 11585, 14), shift)`.
-    #[allow(clippy::too_many_arguments)]
     fn reconstruct_dc_only(
         &mut self,
         plane: usize,
@@ -418,18 +438,21 @@ impl TileDecoder {
 
     /// `tokens( )` (spec §6.4.24) + `reconstruct( )` (spec §8.6.2).
     /// The return value is `nonzero` (`nonzero = c > 0` from spec §6.4.24).
-    #[allow(clippy::too_many_arguments)]
     fn tokens_and_reconstruct(
         &mut self,
         r: &mut BoolDecoder,
-        plane: usize,
-        start_x: usize,
-        start_y: usize,
-        tx_sz: u8,
-        tx_type: TxType,
-        is_inter: bool,
-        segment_id: u8,
+        spec: TxBlockSpec,
+        info: &MiInfo,
     ) -> bool {
+        let TxBlockSpec {
+            plane,
+            start_x,
+            start_y,
+            tx_sz,
+            tx_type,
+        } = spec;
+        let is_inter = info.ref_frame0() != INTRA_FRAME;
+        let segment_id = info.segment_id();
         let n = (tx_sz as u32) + 2;
         let n0 = 1usize << n;
         let seg_eob = n0 * n0;
@@ -597,7 +620,6 @@ impl TileDecoder {
 
     /// Inverse transform + reconstruction (spec §8.6.2) of one transform block whose dequantized
     /// coefficients are already in `self.scratch.dequant_buf[..seg_eob]`.
-    #[allow(clippy::too_many_arguments)]
     fn transform_reconstruct(
         &mut self,
         plane: usize,
@@ -629,10 +651,12 @@ impl TileDecoder {
             // every row strictly below `max_row` in `dequant_buf` is zero.
             unsafe {
                 crate::simd::inverse_transform_reconstruct_avx2(
-                    self.planes[plane].base_ptr_mut(),
-                    pw,
-                    local_x,
-                    start_y,
+                    crate::simd::DstPlanePtr {
+                        base: self.planes[plane].base_ptr_mut(),
+                        stride: pw,
+                        x: local_x,
+                        y: start_y,
+                    },
                     &self.scratch.dequant_buf[..seg_eob],
                     n,
                     tx_type,

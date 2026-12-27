@@ -998,10 +998,12 @@ impl Decoder {
             &header,
             color_config,
             &compressed,
-            use_prev_frame_mvs,
-            prev_grid,
-            resolved_refs,
-            Arc::clone(&frame_prev_segment_ids),
+            tile::FrameRefs {
+                use_prev_frame_mvs,
+                prev_mi_grid: prev_grid,
+                resolved_refs,
+                prev_segment_ids: Arc::clone(&frame_prev_segment_ids),
+            },
             backward_adapt,
             recycled,
         );

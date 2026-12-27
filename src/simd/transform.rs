@@ -24,6 +24,7 @@ pub(super) use adst_hbd::{iadst_i64, idct_i64};
 pub(super) use dct::{b_op_simd, b_op_simd_hbd};
 pub(super) use dct::{idct_permute_simd, idct_simd};
 
+use super::DstPlanePtr;
 use crate::transform::TxType;
 use std::arch::x86_64::*;
 use std::mem::MaybeUninit;
@@ -209,15 +210,11 @@ unsafe fn idct_2d_dct<const HBD: bool>(dequant: &[i64], n: u32, max_row: usize, 
 /// # Safety
 /// `avx2_enabled()` must hold; `dequant.len() == (1 << n)^2` with `2 <= n <= 5` (`n == 2` when
 /// `lossless`, `n <= 4` when `tx_type != DctDct`); `bit_depth` must be 8, 10, or 12; the block's
-/// `n0 x n0` region at `(start_x, start_y)` must lie in bounds for `plane_base` (stride
-/// `plane_width`); and every row strictly below `max_row` in `dequant` must be zero.
-#[allow(clippy::too_many_arguments)]
+/// `n0 x n0` region at `(dst.x, dst.y)` must lie in bounds for `dst.base` (stride `dst.stride`);
+/// and every row strictly below `max_row` in `dequant` must be zero.
 #[target_feature(enable = "avx2")]
 pub unsafe fn inverse_transform_reconstruct_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    start_x: usize,
-    start_y: usize,
+    dst: DstPlanePtr,
     dequant: &[i64],
     n: u32,
     tx_type: TxType,
@@ -227,72 +224,34 @@ pub unsafe fn inverse_transform_reconstruct_avx2(
 ) {
     // SAFETY (all arms): this function's contract is exactly the (union of the) callee
     // contracts: `dequant` has `n0 * n0` entries (16 when lossless), `n`/`bit_depth` are in the
-    // callee-supported ranges, and the block at `(start_x, start_y)` is in bounds.
+    // callee-supported ranges, and the block at `(dst.x, dst.y)` is in bounds.
     if lossless {
         debug_assert_eq!(n, 2, "lossless transform (WHT) only supports 4x4");
         unsafe {
             inverse_transform_wht_reconstruct_avx2(
-                plane_base,
-                plane_width,
-                start_x,
-                start_y,
-                dequant,
-                bit_depth,
+                dst.base, dst.stride, dst.x, dst.y, dequant, bit_depth,
             );
         }
     } else if tx_type != TxType::DctDct {
         if bit_depth == 8 {
             unsafe {
                 inverse_transform_adst_reconstruct_avx2(
-                    plane_base,
-                    plane_width,
-                    start_x,
-                    start_y,
-                    dequant,
-                    n,
-                    tx_type,
+                    dst.base, dst.stride, dst.x, dst.y, dequant, n, tx_type,
                 );
             }
         } else {
             unsafe {
-                inverse_transform_adst_reconstruct_hbd_avx2(
-                    plane_base,
-                    plane_width,
-                    start_x,
-                    start_y,
-                    dequant,
-                    n,
-                    tx_type,
-                    bit_depth,
-                );
+                inverse_transform_adst_reconstruct_hbd_avx2(dst, dequant, n, tx_type, bit_depth);
             }
         }
     } else if bit_depth == 8 {
         unsafe {
-            idct_dct_reconstruct::<false>(
-                plane_base,
-                plane_width,
-                start_x,
-                start_y,
-                dequant,
-                n,
-                max_row,
-                255,
-            );
+            idct_dct_reconstruct::<false>(dst, dequant, n, max_row, 255);
         }
     } else {
         let max_val = (1i32 << bit_depth) - 1;
         unsafe {
-            idct_dct_reconstruct::<true>(
-                plane_base,
-                plane_width,
-                start_x,
-                start_y,
-                dequant,
-                n,
-                max_row,
-                max_val,
-            );
+            idct_dct_reconstruct::<true>(dst, dequant, n, max_row, max_val);
         }
     }
 }
@@ -316,10 +275,12 @@ pub unsafe fn inverse_transform_dct_dct_reconstruct_avx2(
     // SAFETY: same contract as this function's.
     unsafe {
         idct_dct_reconstruct::<false>(
-            plane_base,
-            plane_width,
-            start_x,
-            start_y,
+            DstPlanePtr {
+                base: plane_base,
+                stride: plane_width,
+                x: start_x,
+                y: start_y,
+            },
             dequant,
             n,
             n0 - 1,
@@ -349,10 +310,12 @@ pub unsafe fn inverse_transform_dct_dct_reconstruct_hbd_avx2(
     // SAFETY: same contract as this function's.
     unsafe {
         idct_dct_reconstruct::<true>(
-            plane_base,
-            plane_width,
-            start_x,
-            start_y,
+            DstPlanePtr {
+                base: plane_base,
+                stride: plane_width,
+                x: start_x,
+                y: start_y,
+            },
             dequant,
             n,
             n0 - 1,
@@ -418,13 +381,9 @@ pub unsafe fn inverse_transform_adst_reconstruct_avx2(
 /// # Safety
 /// Same contract as [`inverse_transform_adst_reconstruct_avx2`] (`2 <= n <= 4`,
 /// `tx_type != DctDct`); `bit_depth` must be 10 or 12.
-#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2")]
 pub unsafe fn inverse_transform_adst_reconstruct_hbd_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    start_x: usize,
-    start_y: usize,
+    dst: DstPlanePtr,
     dequant: &[i64],
     n: u32,
     tx_type: TxType,
@@ -456,17 +415,9 @@ pub unsafe fn inverse_transform_adst_reconstruct_hbd_avx2(
     }
     let max_val = (1i32 << bit_depth) - 1;
     // SAFETY: `o` holds `n0 * n0` initialized values (just written); the block at
-    // `(start_x, start_y)` is in bounds (function contract).
+    // `(dst.x, dst.y)` is in bounds (function contract).
     unsafe {
-        reconstruct_add_clip(
-            plane_base,
-            plane_width,
-            start_x,
-            start_y,
-            o_ptr,
-            n0,
-            max_val,
-        );
+        reconstruct_add_clip(dst.base, dst.stride, dst.x, dst.y, o_ptr, n0, max_val);
     }
 }
 
@@ -474,14 +425,10 @@ pub unsafe fn inverse_transform_adst_reconstruct_hbd_avx2(
 ///
 /// # Safety
 /// Caller must confirm `avx2_enabled()`, `2 <= n <= 5`, `dequant.len() >= n0 * n0`, and the
-/// `n0 x n0` block at `(start_x, start_y)` is in bounds for `plane_base` (stride `plane_width`).
-#[allow(clippy::too_many_arguments)]
+/// `n0 x n0` block at `(dst.x, dst.y)` is in bounds for `dst.base` (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
 unsafe fn idct_dct_reconstruct<const HBD: bool>(
-    plane_base: *mut u16,
-    plane_width: usize,
-    start_x: usize,
-    start_y: usize,
+    dst: DstPlanePtr,
     dequant: &[i64],
     n: u32,
     max_row: usize,
@@ -495,15 +442,7 @@ unsafe fn idct_dct_reconstruct<const HBD: bool>(
     // function contract.
     unsafe {
         idct_2d_dct::<HBD>(dequant, n, max_row, o_ptr);
-        reconstruct_add_clip(
-            plane_base,
-            plane_width,
-            start_x,
-            start_y,
-            o_ptr,
-            n0,
-            max_val,
-        );
+        reconstruct_add_clip(dst.base, dst.stride, dst.x, dst.y, o_ptr, n0, max_val);
     }
 }
 

@@ -8,7 +8,27 @@
 //! (skipping `wide16`), plus sliding-sum formulations of `wide8`/`wide16` with zero multiplies.
 //! `loop_filter.rs` owns the dispatch, MI-level parameter derivation, and scalar fallback.
 
+use super::DstPlanePtr;
 use std::arch::x86_64::*;
+
+/// Uniform per-edge deblocking strength thresholds passed to uniform 8-lane AVX2 loop filters.
+#[derive(Clone, Copy)]
+pub(crate) struct FilterStrength {
+    pub(crate) limit: i32,
+    pub(crate) blimit: i32,
+    pub(crate) thresh: i32,
+}
+
+/// Per-lane parameter arrays for mixed-lane AVX2 loop-filter unit tests.
+#[cfg(test)]
+pub(crate) struct LoopFilterLanes<'a> {
+    pub(crate) eligible: &'a [i32; 8],
+    pub(crate) is_tx8: &'a [i32; 8],
+    pub(crate) is_tx16: &'a [i32; 8],
+    pub(crate) limit: &'a [i32; 8],
+    pub(crate) blimit: &'a [i32; 8],
+    pub(crate) thresh: &'a [i32; 8],
+}
 
 /// Result of running the horizontal kernel on an 8-lane batch, telling [`loop_filter_vert8_core`]
 /// how much of the transposed tap window (if any) needs to be transposed back to the plane.
@@ -31,7 +51,10 @@ enum FilterWriteScope {
 /// (stride `plane_width`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes 6 __m256i vectors directly in YMM registers across inline(never) AVX2 core"
+)]
 unsafe fn loop_filter_horiz8_core(
     plane_base: *mut u16,
     plane_width: usize,
@@ -298,58 +321,40 @@ unsafe fn loop_filter_horiz8_core(
 #[cfg(test)]
 #[inline]
 #[target_feature(enable = "avx2")]
-fn load_i32x8_filter_params(
-    eligible: &[i32; 8],
-    is_tx8: &[i32; 8],
-    is_tx16: &[i32; 8],
-    limit: &[i32; 8],
-    blimit: &[i32; 8],
-    thresh: &[i32; 8],
-) -> [__m256i; 6] {
+fn load_i32x8_filter_params(lanes: &LoopFilterLanes<'_>) -> [__m256i; 6] {
     // SAFETY: each `a` is a `&[i32; 8]`, exactly the 32 bytes of one unaligned 256-bit load.
-    [eligible, is_tx8, is_tx16, limit, blimit, thresh]
-        .map(|a| unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) })
+    [
+        lanes.eligible,
+        lanes.is_tx8,
+        lanes.is_tx16,
+        lanes.limit,
+        lanes.blimit,
+        lanes.thresh,
+    ]
+    .map(|a| unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) })
 }
 
 /// AVX2 mirror of `loop_filter.rs`'s narrow / wide8 / wide16 deblocking filters for 8 contiguous
 /// along-edge positions on a HORIZONTAL edge (`pass == 1`).
 ///
 /// # Safety
-/// Caller must confirm `avx2_enabled()` and that columns `x0..x0+8` over rows `y0-4..=y0+3`
-/// (and `y0-8..=y0+7` whenever any lane has `is_tx16 != 0`) lie within `plane_base` (stride
-/// `plane_width`).
+/// Caller must confirm `avx2_enabled()` and that columns `dst.x..dst.x+8` over rows
+/// `dst.y-4..=dst.y+3` (and `dst.y-8..=dst.y+7` whenever any lane has `is_tx16 != 0`) lie within
+/// `dst.base` (stride `dst.stride`).
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn loop_filter_horiz8_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    x0: usize,
-    y0: usize,
-    eligible: &[i32; 8],
-    is_tx8: &[i32; 8],
-    is_tx16: &[i32; 8],
-    limit: &[i32; 8],
-    blimit: &[i32; 8],
-    thresh: &[i32; 8],
+    dst: DstPlanePtr,
+    lanes: &LoopFilterLanes<'_>,
     bit_depth: u8,
 ) {
     let [eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v, thresh_v] =
-        load_i32x8_filter_params(eligible, is_tx8, is_tx16, limit, blimit, thresh);
+        load_i32x8_filter_params(lanes);
     // SAFETY: same contract as this function's.
     let _ = unsafe {
         loop_filter_horiz8_core(
-            plane_base,
-            plane_width,
-            x0,
-            y0,
-            eligible_v,
-            is_tx8_v,
-            is_tx16_v,
-            limit_v,
-            blimit_v,
-            thresh_v,
-            bit_depth,
+            dst.base, dst.stride, dst.x, dst.y, eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v,
+            thresh_v, bit_depth,
         )
     };
 }
@@ -372,44 +377,29 @@ fn uniform_lane_masks(active_lanes: u32, filter_size: u8) -> (__m256i, __m256i, 
 
 /// Uniform-parameter horizontal 8-lane AVX2 loop filter: all active lanes (`active_lanes == 8`
 /// for the common interior case, or `4` for the odd-MI chroma edge case) share one `(filter_size,
-/// limit, blimit, thresh)` derived from a single MI lookup — no 6 stack `[i32; 8]` arrays.
+/// strength)` derived from a single MI lookup — no 6 stack `[i32; 8]` arrays.
 ///
 /// # Safety
 /// Caller must confirm `avx2_enabled()`, `active_lanes` is 4 or 8, `filter_size` is `TX_4X4` (0),
-/// `TX_8X8` (1), or `TX_16X16` (2), and columns `x0..x0+8` over rows `y0-4..=y0+3` (and
-/// `y0-8..=y0+7` when `filter_size == 2`) lie within `plane_base` (stride `plane_width`).
+/// `TX_8X8` (1), or `TX_16X16` (2), and columns `dst.x..dst.x+8` over rows `dst.y-4..=dst.y+3`
+/// (and `dst.y-8..=dst.y+7` when `filter_size == 2`) lie within `dst.base` (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn loop_filter_horiz8_uniform_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    x0: usize,
-    y0: usize,
+    dst: DstPlanePtr,
     active_lanes: u32,
     filter_size: u8,
-    limit: i32,
-    blimit: i32,
-    thresh: i32,
+    strength: FilterStrength,
     bit_depth: u8,
 ) {
     let (eligible_v, is_tx8_v, is_tx16_v) = uniform_lane_masks(active_lanes, filter_size);
-    let limit_v = _mm256_set1_epi32(limit);
-    let blimit_v = _mm256_set1_epi32(blimit);
-    let thresh_v = _mm256_set1_epi32(thresh);
+    let limit_v = _mm256_set1_epi32(strength.limit);
+    let blimit_v = _mm256_set1_epi32(strength.blimit);
+    let thresh_v = _mm256_set1_epi32(strength.thresh);
     // SAFETY: same contract as this function's.
     let _ = unsafe {
         loop_filter_horiz8_core(
-            plane_base,
-            plane_width,
-            x0,
-            y0,
-            eligible_v,
-            is_tx8_v,
-            is_tx16_v,
-            limit_v,
-            blimit_v,
-            thresh_v,
-            bit_depth,
+            dst.base, dst.stride, dst.x, dst.y, eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v,
+            thresh_v, bit_depth,
         )
     };
 }
@@ -482,7 +472,10 @@ unsafe fn transpose_8x8_block(
 /// `wide == true`) across rows `y0..=y0+7` lie within `plane_base` (stride `plane_width`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes 6 __m256i vectors directly in YMM registers across inline(never) AVX2 core"
+)]
 unsafe fn loop_filter_vert8_core(
     plane_base: *mut u16,
     plane_width: usize,
@@ -573,42 +566,19 @@ unsafe fn loop_filter_vert8_core(
 /// AVX2 VERTICAL-edge deblocking filter (`pass == 0`), kept for general mixed-lane tests.
 ///
 /// # Safety
-/// Same contract as before: `avx2_enabled()`, columns `x0-4..=x0+3` (or `x0-8..=x0+7` if any
-/// `is_tx16` lane is set) across rows `y0..=y0+7` are in bounds.
+/// Same contract as before: `avx2_enabled()`, columns `dst.x-4..=dst.x+3` (or `dst.x-8..=dst.x+7`
+/// if any `is_tx16` lane is set) across rows `dst.y..=dst.y+7` are in bounds.
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn loop_filter_vert8_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    x0: usize,
-    y0: usize,
-    eligible: &[i32; 8],
-    is_tx8: &[i32; 8],
-    is_tx16: &[i32; 8],
-    limit: &[i32; 8],
-    blimit: &[i32; 8],
-    thresh: &[i32; 8],
-    bit_depth: u8,
-) {
-    let wide = is_tx16.iter().any(|&t| t != 0);
+pub unsafe fn loop_filter_vert8_avx2(dst: DstPlanePtr, lanes: &LoopFilterLanes<'_>, bit_depth: u8) {
+    let wide = lanes.is_tx16.iter().any(|&t| t != 0);
     let [eligible_v, is_tx8_v, is_tx16_v, limit_v, blimit_v, thresh_v] =
-        load_i32x8_filter_params(eligible, is_tx8, is_tx16, limit, blimit, thresh);
+        load_i32x8_filter_params(lanes);
     // SAFETY: same contract as this function's.
     unsafe {
         loop_filter_vert8_core(
-            plane_base,
-            plane_width,
-            x0,
-            y0,
-            wide,
-            eligible_v,
-            is_tx8_v,
-            is_tx16_v,
-            limit_v,
-            blimit_v,
-            thresh_v,
-            bit_depth,
+            dst.base, dst.stride, dst.x, dst.y, wide, eligible_v, is_tx8_v, is_tx16_v, limit_v,
+            blimit_v, thresh_v, bit_depth,
         );
     }
 }
@@ -618,33 +588,27 @@ pub unsafe fn loop_filter_vert8_avx2(
 ///
 /// # Safety
 /// Caller must confirm `avx2_enabled()`, `active_lanes` is 4 or 8, `filter_size` is `TX_4X4` (0),
-/// `TX_8X8` (1), or `TX_16X16` (2), and columns `x0-4..=x0+3` (or `x0-8..=x0+7` when
-/// `filter_size == 2`) across rows `y0..=y0+7` lie within `plane_base` (stride `plane_width`).
+/// `TX_8X8` (1), or `TX_16X16` (2), and columns `dst.x-4..=dst.x+3` (or `dst.x-8..=dst.x+7` when
+/// `filter_size == 2`) across rows `dst.y..=dst.y+7` lie within `dst.base` (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn loop_filter_vert8_uniform_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    x0: usize,
-    y0: usize,
+    dst: DstPlanePtr,
     active_lanes: u32,
     filter_size: u8,
-    limit: i32,
-    blimit: i32,
-    thresh: i32,
+    strength: FilterStrength,
     bit_depth: u8,
 ) {
     let (eligible_v, is_tx8_v, is_tx16_v) = uniform_lane_masks(active_lanes, filter_size);
-    let limit_v = _mm256_set1_epi32(limit);
-    let blimit_v = _mm256_set1_epi32(blimit);
-    let thresh_v = _mm256_set1_epi32(thresh);
+    let limit_v = _mm256_set1_epi32(strength.limit);
+    let blimit_v = _mm256_set1_epi32(strength.blimit);
+    let thresh_v = _mm256_set1_epi32(strength.thresh);
     // SAFETY: same contract as this function's.
     unsafe {
         loop_filter_vert8_core(
-            plane_base,
-            plane_width,
-            x0,
-            y0,
+            dst.base,
+            dst.stride,
+            dst.x,
+            dst.y,
             filter_size == 2,
             eligible_v,
             is_tx8_v,

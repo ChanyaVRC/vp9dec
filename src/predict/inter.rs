@@ -188,55 +188,101 @@ fn scale_mv_for_plane(
     (start_x, start_y, step_x, step_y)
 }
 
+/// Reference sample slice and plane dimensions passed to inter-prediction kernels.
+#[derive(Clone, Copy)]
+struct RefBuf<'a> {
+    data: RefSlice<'a>,
+    width: usize,
+    stride: usize,
+    height: usize,
+}
+
+impl<'a> RefBuf<'a> {
+    #[inline]
+    fn from_ref_plane(plane: &'a RefPlane) -> Self {
+        Self {
+            data: plane.as_slice_ref(),
+            width: plane.width,
+            stride: plane.stride(),
+            height: plane.height,
+        }
+    }
+}
+
+/// Subpixel source origin, step (in 1/16-pel units), and output block dimensions for one
+/// inter-prediction pass.
+#[derive(Clone, Copy)]
+pub(crate) struct SubpelRegion {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) x_step: i64,
+    pub(crate) y_step: i64,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+}
+
+/// Destination block origin and dimensions within a plane for [`predict_inter`].
+#[derive(Clone, Copy)]
+pub struct BlockRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Filter selection, bit depth, and compound-averaging flag for one inter-prediction pass.
+#[derive(Clone, Copy)]
+struct InterFilterCfg {
+    interp_filter: u8,
+    bit_depth: u8,
+    compound: bool,
+}
+
 /// Scalar body of [`block_inter_predict_into_plane`] (spec §8.5.2.4 two-pass loops): the
 /// always-kept fallback and bit-exactness oracle `tests/unit/simd.rs` pins AVX2 against.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn block_inter_predict_scalar(
     ref_plane: &Plane,
-    x: i64,
-    y: i64,
-    x_step: i64,
-    y_step: i64,
-    w: usize,
-    h: usize,
+    region: SubpelRegion,
     interp_filter: u8,
     bit_depth: u8,
     pred: &mut [i32],
 ) {
     block_inter_predict_scalar_ref(
-        RefSlice::U16(ref_plane.as_slice()),
-        ref_plane.width,
-        ref_plane.stride(),
-        ref_plane.height,
-        x,
-        y,
-        x_step,
-        y_step,
-        w,
-        h,
+        RefBuf {
+            data: RefSlice::U16(ref_plane.as_slice()),
+            width: ref_plane.width,
+            stride: ref_plane.stride(),
+            height: ref_plane.height,
+        },
+        region,
         interp_filter,
         bit_depth,
         pred,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn block_inter_predict_scalar_ref(
-    ref_data: RefSlice<'_>,
-    ref_w: usize,
-    ref_stride: usize,
-    ref_h: usize,
-    x: i64,
-    y: i64,
-    x_step: i64,
-    y_step: i64,
-    w: usize,
-    h: usize,
+    src: RefBuf<'_>,
+    region: SubpelRegion,
     interp_filter: u8,
     bit_depth: u8,
     pred: &mut [i32],
 ) {
+    let RefBuf {
+        data: ref_data,
+        width: ref_w,
+        stride: ref_stride,
+        height: ref_h,
+    } = src;
+    let SubpelRegion {
+        x,
+        y,
+        x_step,
+        y_step,
+        w,
+        h,
+    } = region;
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert_eq!(pred.len(), w * h);
     let last_x = ref_w as i64 - 1;
@@ -344,49 +390,25 @@ fn block_inter_predict_scalar_ref(
 }
 
 /// Writes one reference list's inter prediction directly into `dst` (or averages it with `dst`
-/// when `compound` is true). Dispatches to direct-to-u16 AVX2 kernels on `x86_64`.
-#[allow(clippy::too_many_arguments)]
+/// when `cfg.compound` is true). Dispatches to direct-to-u16 AVX2 kernels on `x86_64`.
 fn block_inter_predict_into_plane(
     ref_plane: &RefPlane,
     dst: &mut Plane,
-    dst_x: usize,
-    dst_y: usize,
-    x: i64,
-    y: i64,
-    x_step: i64,
-    y_step: i64,
-    w: usize,
-    h: usize,
-    interp_filter: u8,
-    bit_depth: u8,
-    compound: bool,
+    dst_origin: (usize, usize),
+    region: SubpelRegion,
+    cfg: InterFilterCfg,
 ) {
+    let (dst_x, dst_y) = dst_origin;
+    let SubpelRegion { w, h, .. } = region;
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert!(dst_x >= dst.x0 && dst_x - dst.x0 + w <= dst.width);
     debug_assert!(dst_y + h <= dst.height);
-    let ref_slice = ref_plane.as_slice_ref();
+    let src = RefBuf::from_ref_plane(ref_plane);
 
     #[cfg(target_arch = "x86_64")]
     if (w == 4 || w.is_multiple_of(8))
         && crate::simd::avx2_enabled()
-        && try_inter_predict_avx2(
-            ref_slice,
-            ref_plane.width,
-            ref_plane.stride(),
-            ref_plane.height,
-            dst,
-            dst_x,
-            dst_y,
-            x,
-            y,
-            x_step,
-            y_step,
-            w,
-            h,
-            interp_filter,
-            bit_depth,
-            compound,
-        )
+        && try_inter_predict_avx2(src, dst, dst_origin, region, cfg)
     {
         return;
     }
@@ -394,18 +416,10 @@ fn block_inter_predict_into_plane(
     // Scalar fallback (non-x86_64 or `VP9DEC_NO_SIMD=1`).
     let mut pred = [0i32; MAX_BLOCK_DIM * MAX_BLOCK_DIM];
     block_inter_predict_scalar_ref(
-        ref_slice,
-        ref_plane.width,
-        ref_plane.stride(),
-        ref_plane.height,
-        x,
-        y,
-        x_step,
-        y_step,
-        w,
-        h,
-        interp_filter,
-        bit_depth,
+        src,
+        region,
+        cfg.interp_filter,
+        cfg.bit_depth,
         &mut pred[..w * h],
     );
     let local_x = dst_x - dst.x0;
@@ -413,7 +427,7 @@ fn block_inter_predict_into_plane(
         // SAFETY: `dst_y + i < dst_y + h <= dst.height` (checked by debug_assert above).
         let dst_row = &mut unsafe { dst.row_mut_unchecked(dst_y + i) }[local_x..local_x + w];
         let src_row = &pred[i * w..(i + 1) * w];
-        if compound {
+        if cfg.compound {
             for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
                 *d = round2(*d as i32 + s, 1) as u16;
             }
@@ -426,25 +440,33 @@ fn block_inter_predict_into_plane(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
 fn try_inter_predict_avx2(
-    ref_data: RefSlice<'_>,
-    ref_width: usize,
-    ref_stride: usize,
-    ref_height: usize,
+    src: RefBuf<'_>,
     dst: &mut Plane,
-    dst_x: usize,
-    dst_y: usize,
-    x: i64,
-    y: i64,
-    x_step: i64,
-    y_step: i64,
-    w: usize,
-    h: usize,
-    interp_filter: u8,
-    bit_depth: u8,
-    compound: bool,
+    dst_origin: (usize, usize),
+    region: SubpelRegion,
+    cfg: InterFilterCfg,
 ) -> bool {
+    let RefBuf {
+        data: ref_data,
+        width: ref_width,
+        stride: ref_stride,
+        height: ref_height,
+    } = src;
+    let (dst_x, dst_y) = dst_origin;
+    let SubpelRegion {
+        x,
+        y,
+        x_step,
+        y_step,
+        w,
+        h,
+    } = region;
+    let InterFilterCfg {
+        interp_filter,
+        bit_depth,
+        compound,
+    } = cfg;
     let max_val = (1i32 << bit_depth) - 1;
     let local_x = dst_x - dst.x0;
     let dst_stride = dst.stride();
@@ -546,14 +568,10 @@ fn try_inter_predict_avx2(
 }
 
 /// `predict_inter()` (spec §8.5.2 "Inter prediction process").
-#[allow(clippy::too_many_arguments)]
 pub fn predict_inter(
     dst: &mut Plane,
     plane: usize,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
+    rect: BlockRect,
     block_idx: usize,
     p: &InterPredictParams,
 ) {
@@ -565,21 +583,24 @@ pub fn predict_inter(
         let clamped = clamp_mv_for_plane(plane, mv, p);
         let view = p.refs[ref_list].expect("reference frame slot is missing (DPB not initialized)");
         let (start_x, start_y, step_x, step_y) =
-            scale_mv_for_plane(plane, x, y, clamped, view.width, view.height, p);
+            scale_mv_for_plane(plane, rect.x, rect.y, clamped, view.width, view.height, p);
         block_inter_predict_into_plane(
             view.plane,
             dst,
-            x,
-            y,
-            start_x,
-            start_y,
-            step_x,
-            step_y,
-            w,
-            h,
-            p.interp_filter,
-            p.bit_depth,
-            ref_list == 1,
+            (rect.x, rect.y),
+            SubpelRegion {
+                x: start_x,
+                y: start_y,
+                x_step: step_x,
+                y_step: step_y,
+                w: rect.w,
+                h: rect.h,
+            },
+            InterFilterCfg {
+                interp_filter: p.interp_filter,
+                bit_depth: p.bit_depth,
+                compound: ref_list == 1,
+            },
         );
     }
 }
