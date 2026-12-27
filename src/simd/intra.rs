@@ -270,8 +270,8 @@ fn sum_u16_avx2(samples: &[u16], size: usize) -> i32 {
 /// # Safety
 /// `avx2_enabled()` must hold; `log2_size` must be in `2..=5` (`size = 1 << log2_size`);
 /// any `Some(slice)` must have length `>= size` with samples in `0..=4095`; and rows
-/// `start_y..start_y + size` x columns `start_x..start_x + size` must be in bounds for
-/// `plane_data`.
+/// `dst.y..dst.y + size` x columns `dst.x..dst.x + size` must be in bounds for `dst.base`
+/// (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
 pub unsafe fn intra_pred_dc_avx2(
     dst: DstPlanePtr,
