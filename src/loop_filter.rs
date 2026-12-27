@@ -54,8 +54,8 @@ use crate::prob_tables::{
 use crate::prob_tables::{TX_4X4, TX_8X8, TX_16X16};
 use crate::tile::MiGrid;
 use edge_filter::{
-    EdgeFilterParams, FilterPass, LvlLookup, PlaneAccess, StrengthTable, build_lvl_lookup,
-    build_strength_table, filter_size_process, sample_filtering,
+    EdgeFilterParams, FilterBoundary, FilterPass, LvlLookup, PlaneAccess, StrengthTable,
+    build_lvl_lookup, build_strength_table, filter_size_process, sample_filtering,
 };
 #[cfg(test)]
 use edge_filter::{adaptive_filter_strength, narrow_filter};
@@ -184,6 +184,28 @@ struct EdgeGroup {
     filter: Option<EdgeFilterSpec>,
 }
 
+/// Per-superblock pass invariants threaded into [`edge_group_params`].
+#[derive(Clone, Copy)]
+struct SuperblockPass {
+    plane_idx: usize,
+    pass: FilterPass,
+    row: u32,
+    col: u32,
+    sub_x: u32,
+    sub_y: u32,
+    sub: u32,
+}
+
+/// Frame geometry and bit depth passed into [`loop_filter_frame_with_pool`].
+#[derive(Clone, Copy)]
+pub(crate) struct LoopFilterFrameGeom {
+    pub(crate) mi_cols: u32,
+    pub(crate) mi_rows: u32,
+    pub(crate) subsampling_x: u32,
+    pub(crate) subsampling_y: u32,
+    pub(crate) bit_depth: u8,
+}
+
 /// Per-8-lane-group filter gating/strength.
 ///
 /// Because `row`, `col`, and `i` are all multiples of 8, every 8-lane batch (`i..i+8`) along an
@@ -192,19 +214,21 @@ struct EdgeGroup {
 /// and `is_tx_edge` are uniform across the active lanes; only the last superblock of an
 /// odd-MI-dimension chroma plane can truncate `active_lanes` from 8 down to 4 (or 0).
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn edge_group_params(
     ctx: &LoopFilterContext<'_>,
-    plane_idx: usize,
-    pass: FilterPass,
-    row: u32,
-    col: u32,
-    sub_x: u32,
-    sub_y: u32,
-    sub: u32,
+    sb: SuperblockPass,
     edge: u32,
     i: u32,
 ) -> EdgeGroup {
+    let SuperblockPass {
+        plane_idx,
+        pass,
+        row,
+        col,
+        sub_x,
+        sub_y,
+        sub,
+    } = sb;
     let (x, y, active_lanes): (u32, u32, u32) = match pass {
         FilterPass::Vertical => {
             let x = col * 8 + edge * (4 << sub_x);
@@ -310,12 +334,14 @@ fn edge_group_params(
         tx_sz,
         is_32_edge,
         pass,
-        x,
-        y,
-        sub_x,
-        sub_y,
-        ctx.mi_cols,
-        ctx.mi_rows,
+        FilterBoundary {
+            x,
+            y,
+            sub_x,
+            sub_y,
+            mi_cols: ctx.mi_cols,
+            mi_rows: ctx.mi_rows,
+        },
     );
 
     EdgeGroup {
@@ -352,6 +378,16 @@ fn superblock_loop_filter<P: PlaneAccess>(
         _ => false,
     };
 
+    let sb = SuperblockPass {
+        plane_idx,
+        pass,
+        row,
+        col,
+        sub_x,
+        sub_y,
+        sub,
+    };
+
     let num_edges = 16u32 >> sub;
     for edge in 0..num_edges {
         // Edge-level screen boundary check: `x` (Vertical) or `y` (Horizontal) is constant along the
@@ -369,8 +405,7 @@ fn superblock_loop_filter<P: PlaneAccess>(
 
         let mut i = 0u32;
         while i < edge_len {
-            let group =
-                edge_group_params(ctx, plane_idx, pass, row, col, sub_x, sub_y, sub, edge, i);
+            let group = edge_group_params(ctx, sb, edge, i);
             if group.active_lanes == 0 {
                 break;
             }
@@ -389,15 +424,19 @@ fn superblock_loop_filter<P: PlaneAccess>(
                     // `p7..q7` window is in bounds (same proof as scalar `sample_filtering`).
                     unsafe {
                         lf_fn(
-                            plane.lf_base_ptr(),
-                            plane.lf_stride(),
-                            px0,
-                            py0,
+                            crate::simd::DstPlanePtr {
+                                base: plane.lf_base_ptr(),
+                                stride: plane.lf_stride(),
+                                x: px0,
+                                y: py0,
+                            },
                             group.active_lanes,
                             spec.filter_size,
-                            limit,
-                            blimit,
-                            thresh,
+                            crate::simd::FilterStrength {
+                                limit,
+                                blimit,
+                                thresh,
+                            },
                             ctx.bit_depth,
                         );
                     }
@@ -556,19 +595,21 @@ fn wavefront_filter_planes(
 /// `planes` is `CurrFrame` (equivalent to `TileDecoder::planes`, a buffer allocated out to
 /// superblock boundaries); `mi_grid` is the mode info grid; `mi_cols`/`mi_rows` is the
 /// non-padded, mi-unit frame size obtained from `compute_image_size()`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn loop_filter_frame_with_pool(
     planes: &mut [Plane; 3],
     mi_grid: &MiGrid,
-    mi_cols: u32,
-    mi_rows: u32,
-    subsampling_x: u32,
-    subsampling_y: u32,
+    geom: LoopFilterFrameGeom,
     lf: &LoopFilterParams,
     seg: &SegmentationParams,
-    bit_depth: u8,
     mut pool: Option<&mut crate::thread_pool::ThreadPool>,
 ) {
+    let LoopFilterFrameGeom {
+        mi_cols,
+        mi_rows,
+        subsampling_x,
+        subsampling_y,
+        bit_depth,
+    } = geom;
     let ctx = LoopFilterContext {
         mi_grid,
         mi_cols,

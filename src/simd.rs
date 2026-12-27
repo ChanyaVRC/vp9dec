@@ -28,18 +28,30 @@ mod transform;
 #[path = "../tests/unit/simd.rs"]
 mod tests;
 
+/// Destination plane pointer, stride, and block origin passed to AVX2 kernels.
+#[derive(Clone, Copy)]
+pub(crate) struct DstPlanePtr {
+    pub(crate) base: *mut u16,
+    pub(crate) stride: usize,
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+}
+
 #[cfg(test)]
 pub(crate) use inter::{
-    block_inter_predict_avx2, block_inter_predict_avx2_w4, block_inter_predict_scaled_avx2,
+    UnscaledInterTestArgs, block_inter_predict_avx2, block_inter_predict_avx2_w4,
+    block_inter_predict_scaled_avx2,
 };
 pub(crate) use inter::{block_inter_predict_scaled_u16_avx2, block_inter_predict_u16_avx2};
 pub(crate) use intra::{
     intra_pred_dc_avx2, intra_pred_fill_avx2, intra_pred_h_avx2, intra_pred_tm_avx2,
     intra_pred_v_avx2,
 };
+pub(crate) use loop_filter::{
+    FilterStrength, loop_filter_horiz8_uniform_avx2, loop_filter_vert8_uniform_avx2,
+};
 #[cfg(test)]
-pub(crate) use loop_filter::{loop_filter_horiz8_avx2, loop_filter_vert8_avx2};
-pub(crate) use loop_filter::{loop_filter_horiz8_uniform_avx2, loop_filter_vert8_uniform_avx2};
+pub(crate) use loop_filter::{LoopFilterLanes, loop_filter_horiz8_avx2, loop_filter_vert8_avx2};
 #[cfg(test)]
 pub(crate) use transform::{
     inverse_transform_adst_reconstruct_avx2, inverse_transform_adst_reconstruct_hbd_avx2,

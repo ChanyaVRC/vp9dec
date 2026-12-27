@@ -7,6 +7,7 @@
 //! only the vector kernels, writing directly into the plane's raw `u16` buffer (skipping
 //! the scalar path's 4 KB `i32` scratch array and per-pixel `Plane::set` loop).
 
+use super::DstPlanePtr;
 use std::arch::x86_64::*;
 
 /// Stores 4 or 8 `u16` lanes from `v` into `row`.
@@ -269,15 +270,11 @@ fn sum_u16_avx2(samples: &[u16], size: usize) -> i32 {
 /// # Safety
 /// `avx2_enabled()` must hold; `log2_size` must be in `2..=5` (`size = 1 << log2_size`);
 /// any `Some(slice)` must have length `>= size` with samples in `0..=4095`; and rows
-/// `start_y..start_y + size` x columns `start_x..start_x + size` must be in bounds for
-/// `plane_data`.
-#[allow(clippy::too_many_arguments)]
+/// `dst.y..dst.y + size` x columns `dst.x..dst.x + size` must be in bounds for `dst.base`
+/// (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
 pub unsafe fn intra_pred_dc_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    start_x: usize,
-    start_y: usize,
+    dst: DstPlanePtr,
     above: Option<&[u16]>,
     left: Option<&[u16]>,
     log2_size: u32,
@@ -295,12 +292,12 @@ pub unsafe fn intra_pred_dc_avx2(
         (None, None) => 1i32 << (bit_depth - 1),
     };
     // SAFETY: the destination block is in bounds (function contract) and `size` is 4/8/16/32.
-    unsafe { intra_pred_fill_avx2(plane_base, plane_width, start_x, start_y, dc as u16, size) };
+    unsafe { intra_pred_fill_avx2(dst.base, dst.stride, dst.x, dst.y, dc as u16, size) };
 }
 
 /// AVX2 `TM_PRED` (TrueMotion prediction, spec §8.5.1): writes
 /// `clip(above[j] + left[i] - top_left, 0, (1 << bit_depth) - 1)` directly into the
-/// `size x size` block at `(start_x, start_y)`.
+/// `size x size` block at `(dst.x, dst.y)`.
 ///
 /// Exact in signed `i16` lanes for ALL VP9 bit depths (`8/10/12`): every input (`above[j]`,
 /// `left[i]`, `top_left`) is in `0..=4095`, so `above[j] - top_left` (precomputed once per
@@ -312,21 +309,23 @@ pub unsafe fn intra_pred_dc_avx2(
 /// # Safety
 /// `avx2_enabled()` must hold; `size` must be one of `4, 8, 16, 32`; `above.len() >= size`
 /// and `left.len() >= size` with all samples (and `top_left`) in `0..=(1 << bit_depth) - 1`
-/// (at most `4095`); and rows `start_y..start_y + size` x columns
-/// `start_x..start_x + size` must be in bounds for `plane_data`.
-#[allow(clippy::too_many_arguments)]
+/// (at most `4095`); and rows `dst.y..dst.y + size` x columns
+/// `dst.x..dst.x + size` must be in bounds for `dst.base` (stride `dst.stride`).
 #[target_feature(enable = "avx2")]
 pub unsafe fn intra_pred_tm_avx2(
-    plane_base: *mut u16,
-    plane_width: usize,
-    start_x: usize,
-    start_y: usize,
+    dst: DstPlanePtr,
     above: &[u16],
     left: &[u16],
     top_left: u16,
     size: usize,
     bit_depth: u8,
 ) {
+    let DstPlanePtr {
+        base: plane_base,
+        stride: plane_width,
+        x: start_x,
+        y: start_y,
+    } = dst;
     debug_assert!(matches!(size, 4 | 8 | 16 | 32));
     debug_assert!(above.len() >= size && left.len() >= size);
     debug_assert!(start_x + size <= plane_width);

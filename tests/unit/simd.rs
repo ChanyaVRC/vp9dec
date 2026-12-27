@@ -45,34 +45,25 @@ fn avx2_w4_matches_w8_leftmost_four_columns() {
                 for &fy in &[0usize, 8, 11] {
                     let mut pred8 = vec![0i32; 8 * h];
                     let mut pred4 = vec![0i32; 4 * h];
+                    let args = UnscaledInterTestArgs {
+                        src_row0,
+                        src_col0,
+                        fx,
+                        fy,
+                        w: 8,
+                        h,
+                        intermediate_height,
+                        interp_filter,
+                        max_val: 255,
+                    };
                     // SAFETY: avx2_enabled() confirmed; the interior origin keeps every read
                     // within `ref_data`, satisfying both kernels' documented bounds.
                     unsafe {
-                        block_inter_predict_avx2(
-                            &ref_data,
-                            ref_width,
-                            src_row0,
-                            src_col0,
-                            fx,
-                            fy,
-                            8,
-                            h,
-                            intermediate_height,
-                            interp_filter,
-                            255,
-                            &mut pred8,
-                        );
+                        block_inter_predict_avx2(&ref_data, ref_width, args, &mut pred8);
                         block_inter_predict_avx2_w4(
                             &ref_data,
                             ref_width,
-                            src_row0,
-                            src_col0,
-                            fx,
-                            fy,
-                            h,
-                            intermediate_height,
-                            interp_filter,
-                            255,
+                            UnscaledInterTestArgs { w: 4, ..args },
                             &mut pred4,
                         );
                     }
@@ -141,15 +132,18 @@ fn scaled_inter_predict_avx2_matches_scalar() {
                         intermediate_height <= MAX_INTERMEDIATE_HEIGHT
                             && span <= MAX_INTERMEDIATE_HEIGHT
                     );
-                    let mut pred_scalar = vec![0i32; w * h];
-                    crate::predict::block_inter_predict_scalar(
-                        &plane,
+                    let region = crate::predict::SubpelRegion {
                         x,
                         y,
                         x_step,
                         y_step,
                         w,
                         h,
+                    };
+                    let mut pred_scalar = vec![0i32; w * h];
+                    crate::predict::block_inter_predict_scalar(
+                        &plane,
+                        region,
                         interp_filter,
                         bit_depth,
                         &mut pred_scalar,
@@ -161,14 +155,8 @@ fn scaled_inter_predict_avx2_matches_scalar() {
                     unsafe {
                         block_inter_predict_scaled_avx2(
                             plane.as_slice(),
-                            ref_w,
-                            ref_h,
-                            x,
-                            y,
-                            x_step,
-                            y_step,
-                            w,
-                            h,
+                            (ref_w, ref_h),
+                            region,
                             intermediate_height,
                             interp_filter,
                             (1i32 << bit_depth) - 1,
@@ -887,10 +875,12 @@ fn inverse_transform_adst_reconstruct_hbd_simd_matches_scalar() {
                         let mut plane_simd = pred.clone();
                         unsafe {
                             inverse_transform_adst_reconstruct_hbd_avx2(
-                                plane_simd.as_mut_ptr(),
-                                plane_width,
-                                start_x,
-                                start_y,
+                                DstPlanePtr {
+                                    base: plane_simd.as_mut_ptr(),
+                                    stride: plane_width,
+                                    x: start_x,
+                                    y: start_y,
+                                },
                                 &dq,
                                 n,
                                 tx_type,
@@ -1238,33 +1228,21 @@ fn intra_predict_avx2_matches_scalar_all_modes_sizes_depths() {
                             for &mode in &modes {
                                 let mut p_scalar = base_plane.clone();
                                 let mut p_simd = base_plane.clone();
+                                let params = crate::predict::IntraPredictParams {
+                                    x,
+                                    y,
+                                    have_left,
+                                    have_above,
+                                    not_on_right: false,
+                                    tx_size,
+                                    mode,
+                                    max_x,
+                                    max_y,
+                                    bit_depth,
+                                };
 
-                                crate::predict::predict_intra_scalar(
-                                    &mut p_scalar,
-                                    x,
-                                    y,
-                                    have_left,
-                                    have_above,
-                                    false,
-                                    tx_size,
-                                    mode,
-                                    max_x,
-                                    max_y,
-                                    bit_depth,
-                                );
-                                crate::predict::predict_intra(
-                                    &mut p_simd,
-                                    x,
-                                    y,
-                                    have_left,
-                                    have_above,
-                                    false,
-                                    tx_size,
-                                    mode,
-                                    max_x,
-                                    max_y,
-                                    bit_depth,
-                                );
+                                crate::predict::predict_intra_scalar(&mut p_scalar, params);
+                                crate::predict::predict_intra(&mut p_simd, params);
 
                                 assert_eq!(
                                     p_scalar.as_slice(),
@@ -1283,32 +1261,20 @@ fn intra_predict_avx2_matches_scalar_all_modes_sizes_depths() {
             for &mode in &modes {
                 let mut p_scalar = Plane::new(pw, ph);
                 let mut p_simd = Plane::new(pw, ph);
-                crate::predict::predict_intra_scalar(
-                    &mut p_scalar,
-                    0,
-                    0,
-                    false,
-                    false,
-                    false,
+                let params = crate::predict::IntraPredictParams {
+                    x: 0,
+                    y: 0,
+                    have_left: false,
+                    have_above: false,
+                    not_on_right: false,
                     tx_size,
                     mode,
-                    pw - 1,
-                    ph - 1,
+                    max_x: pw - 1,
+                    max_y: ph - 1,
                     bit_depth,
-                );
-                crate::predict::predict_intra(
-                    &mut p_simd,
-                    0,
-                    0,
-                    false,
-                    false,
-                    false,
-                    tx_size,
-                    mode,
-                    pw - 1,
-                    ph - 1,
-                    bit_depth,
-                );
+                };
+                crate::predict::predict_intra_scalar(&mut p_scalar, params);
+                crate::predict::predict_intra(&mut p_simd, params);
                 assert_eq!(
                     p_scalar.as_slice(),
                     p_simd.as_slice(),
@@ -1436,10 +1402,12 @@ fn intra_pred_direct_kernels_match_reference_on_corners_and_random() {
                     }
                     unsafe {
                         intra_pred_dc_avx2(
-                            got.as_mut_ptr(),
-                            pw,
-                            start_x,
-                            start_y,
+                            DstPlanePtr {
+                                base: got.as_mut_ptr(),
+                                stride: pw,
+                                x: start_x,
+                                y: start_y,
+                            },
                             use_a.then_some(&above[..size]),
                             use_l.then_some(&left[..size]),
                             log2_size,
@@ -1464,10 +1432,12 @@ fn intra_pred_direct_kernels_match_reference_on_corners_and_random() {
                 }
                 unsafe {
                     intra_pred_tm_avx2(
-                        got.as_mut_ptr(),
-                        pw,
-                        start_x,
-                        start_y,
+                        DstPlanePtr {
+                            base: got.as_mut_ptr(),
+                            stride: pw,
+                            x: start_x,
+                            y: start_y,
+                        },
                         &above[..size],
                         &left[..size],
                         top_left,

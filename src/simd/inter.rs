@@ -232,7 +232,10 @@ fn madd_8tap_256(s: [__m256i; 8], c: [__m256i; 4]) -> (__m256i, __m256i) {
 /// `u16` writes at `dst_stride` (initialized when `COMPOUND`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "non-inlined AVX2 hot-path kernel ABI; scalar parameters map directly to safety contract"
+)]
 unsafe fn convolve_1d_u16_avx2<S: RefSample>(
     src: *const S,
     src_stride: usize,
@@ -360,7 +363,6 @@ unsafe fn convolve_1d_u16_avx2<S: RefSample>(
 /// `dst_stride` (initialized when `compound`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 unsafe fn copy_u16_avx2<S: RefSample>(
     src: *const S,
     src_stride: usize,
@@ -408,7 +410,10 @@ unsafe fn copy_u16_avx2<S: RefSample>(
 /// `dst_x..dst_x + w` (stride `dst_width`), and that `ref_data` (stride `ref_width`) covers every
 /// source pixel read by the active `(fx, fy)` branch.
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "AVX2 hot-path inter prediction entry ABI; scalar bounds map directly to safety contract"
+)]
 pub(crate) unsafe fn block_inter_predict_u16_avx2<S: RefSample>(
     ref_data: &[S],
     ref_width: usize,
@@ -530,7 +535,10 @@ pub(crate) unsafe fn block_inter_predict_u16_avx2<S: RefSample>(
 /// `dst_x..dst_x + w` (stride `dst_width`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "non-inlined AVX2 scaled inter prediction ABI; scalar bounds map directly to safety contract"
+)]
 pub(crate) unsafe fn block_inter_predict_scaled_u16_avx2(
     ref_data: RefSlice<'_>,
     ref_width: usize,
@@ -727,31 +735,48 @@ pub(crate) unsafe fn block_inter_predict_scaled_u16_avx2(
     }
 }
 
+/// Test-only arguments shared by [`block_inter_predict_avx2`] and [`block_inter_predict_avx2_w4`].
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct UnscaledInterTestArgs {
+    pub(crate) src_row0: i64,
+    pub(crate) src_col0: i64,
+    pub(crate) fx: usize,
+    pub(crate) fy: usize,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) intermediate_height: usize,
+    pub(crate) interp_filter: u8,
+    pub(crate) max_val: i32,
+}
+
 /// AVX2 mirror of `predict::block_inter_predict`'s scalar two-pass 8-tap FIR (legacy `i32`
 /// output buffer entry point kept for `tests/unit/simd.rs`; decode paths call
 /// [`block_inter_predict_u16_avx2`]).
 ///
 /// # Safety
 /// Same contract as before: caller confirms `avx2_enabled()` and that rows
-/// `src_row0..src_row0 + intermediate_height` and cols `src_col0..src_col0 + w + 7` lie in
-/// `ref_data` (stride `ref_width`).
+/// `args.src_row0..args.src_row0 + args.intermediate_height` and cols
+/// `args.src_col0..args.src_col0 + args.w + 7` lie in `ref_data` (stride `ref_width`).
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn block_inter_predict_avx2(
     ref_data: &[u16],
     ref_width: usize,
-    src_row0: i64,
-    src_col0: i64,
-    fx: usize,
-    fy: usize,
-    w: usize,
-    h: usize,
-    intermediate_height: usize,
-    interp_filter: u8,
-    max_val: i32,
+    args: UnscaledInterTestArgs,
     pred: &mut [i32],
 ) {
+    let UnscaledInterTestArgs {
+        src_row0,
+        src_col0,
+        fx,
+        fy,
+        w,
+        h,
+        intermediate_height,
+        interp_filter,
+        max_val,
+    } = args;
     debug_assert!(w == 4 || w.is_multiple_of(8));
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert!(intermediate_height <= MAX_INTERMEDIATE_HEIGHT);
@@ -793,18 +818,10 @@ pub unsafe fn block_inter_predict_avx2(
 /// Same contract as [`block_inter_predict_avx2`] with `w == 4`.
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn block_inter_predict_avx2_w4(
     ref_data: &[u16],
     ref_width: usize,
-    src_row0: i64,
-    src_col0: i64,
-    fx: usize,
-    fy: usize,
-    h: usize,
-    intermediate_height: usize,
-    interp_filter: u8,
-    max_val: i32,
+    args: UnscaledInterTestArgs,
     pred: &mut [i32],
 ) {
     // SAFETY: same contract as this function's (with `w == 4`).
@@ -812,15 +829,7 @@ pub unsafe fn block_inter_predict_avx2_w4(
         block_inter_predict_avx2(
             ref_data,
             ref_width,
-            src_row0,
-            src_col0,
-            fx,
-            fy,
-            4,
-            h,
-            intermediate_height,
-            interp_filter,
-            max_val,
+            UnscaledInterTestArgs { w: 4, ..args },
             pred,
         );
     }
@@ -832,40 +841,34 @@ pub unsafe fn block_inter_predict_avx2_w4(
 ///
 /// # Safety
 /// The caller must have confirmed `avx2_enabled()`, and must guarantee:
-/// `ref_data.len() >= ref_width * ref_height`; `intermediate_height <= MAX_INTERMEDIATE_HEIGHT`;
-/// horizontal source span `<= MAX_INTERMEDIATE_HEIGHT`; and `pred.len() == w * h`.
+/// `ref_data.len() >= ref_dims.0 * ref_dims.1`; `intermediate_height <= MAX_INTERMEDIATE_HEIGHT`;
+/// horizontal source span `<= MAX_INTERMEDIATE_HEIGHT`; and `pred.len() == region.w * region.h`.
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn block_inter_predict_scaled_avx2(
     ref_data: &[u16],
-    ref_width: usize,
-    ref_height: usize,
-    x: i64,
-    y: i64,
-    x_step: i64,
-    y_step: i64,
-    w: usize,
-    h: usize,
+    ref_dims: (usize, usize),
+    region: crate::predict::SubpelRegion,
     intermediate_height: usize,
     interp_filter: u8,
     max_val: i32,
     pred: &mut [i32],
 ) {
-    debug_assert_eq!(pred.len(), w * h);
-    // SAFETY: same contract as this function's; `pred` has `w * h` elements.
+    let (ref_width, ref_height) = ref_dims;
+    debug_assert_eq!(pred.len(), region.w * region.h);
+    // SAFETY: same contract as this function's; `pred` has `region.w * region.h` elements.
     unsafe {
         block_inter_predict_scaled_strided_avx2(
             RefSlice::U16(ref_data),
             ref_width,
             ref_width,
             ref_height,
-            x,
-            y,
-            x_step,
-            y_step,
-            w,
-            h,
+            region.x,
+            region.y,
+            region.x_step,
+            region.y_step,
+            region.w,
+            region.h,
             intermediate_height,
             interp_filter,
             max_val,
@@ -884,7 +887,10 @@ pub unsafe fn block_inter_predict_scaled_avx2(
 /// `w * h` contiguous `i32` elements.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "non-inlined AVX2 strided inter prediction core ABI; scalar bounds map directly to safety contract"
+)]
 unsafe fn block_inter_predict_scaled_strided_avx2(
     ref_data: RefSlice<'_>,
     ref_width: usize,

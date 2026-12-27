@@ -258,7 +258,6 @@ fn adapt_prob(prob: u8, counts: [u32; 2]) -> u8 {
 /// `iter_mut().enumerate()` would only make it harder to read (this is a
 /// direct transcription of the spec's pseudocode `for`-loop structure into a
 /// Rust indexed loop).
-#[allow(clippy::needless_range_loop)]
 pub fn adapt_coef_probs(coef_probs: &mut CoefProbs, counts: &Counts, update_factor: u32) {
     for t in 0..4 {
         for i in 0..2 {

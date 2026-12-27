@@ -254,6 +254,15 @@ pub struct MiInfo {
     _pad: u8,
 }
 
+/// Common per-block attributes decoded before intra/inter mode-specific syntax.
+#[derive(Clone, Copy)]
+pub(super) struct BlockHeader {
+    pub(super) mi_size: u8,
+    pub(super) tx_size: u8,
+    pub(super) skip: bool,
+    pub(super) segment_id: u8,
+}
+
 impl MiInfo {
     #[inline]
     pub(super) fn new_intra(
@@ -277,17 +286,19 @@ impl MiInfo {
     }
 
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_inter(
-        skip: bool,
-        tx_size: u8,
-        mi_size: u8,
+        header: BlockHeader,
         y_mode: u8,
-        segment_id: u8,
         ref_frame: [u8; 2],
         mv: [[i32; 2]; 2],
         interp_filter: u8,
     ) -> Self {
+        let BlockHeader {
+            mi_size,
+            tx_size,
+            skip,
+            segment_id,
+        } = header;
         debug_assert!(
             mi_size < 16
                 && y_mode < 16
@@ -737,6 +748,14 @@ impl AboveContexts {
     }
 }
 
+/// Reference frames and previous-frame context passed into [`TileDecoder::new_with_buffers`].
+pub(crate) struct FrameRefs {
+    pub(crate) use_prev_frame_mvs: bool,
+    pub(crate) prev_mi_grid: Option<Arc<MiGrid>>,
+    pub(crate) resolved_refs: [Option<Arc<RefFrameData>>; 3],
+    pub(crate) prev_segment_ids: Arc<Vec<u8>>,
+}
+
 /// Optional caller-pooled buffers passed into [`TileDecoder::new_with_buffers`] to avoid per-frame
 /// heap allocations across consecutive frames.
 #[derive(Default)]
@@ -892,10 +911,12 @@ impl TileDecoder {
             header,
             color_config,
             compressed,
-            use_prev_frame_mvs,
-            prev_mi_grid,
-            resolved_refs,
-            prev_segment_ids,
+            FrameRefs {
+                use_prev_frame_mvs,
+                prev_mi_grid,
+                resolved_refs,
+                prev_segment_ids,
+            },
             true,
             RecycledBuffers::default(),
         )
@@ -903,18 +924,20 @@ impl TileDecoder {
 
     /// Like [`TileDecoder::new_with_prev`], reusing caller-supplied pooled `planes`, `mi_grid`,
     /// `above_ctx`, `scratch`, and `counts` allocations to avoid per-frame heap traffic.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_buffers(
         header: &NewFrameHeader,
         color_config: ColorConfig,
         compressed: &CompressedHeader,
-        use_prev_frame_mvs: bool,
-        prev_mi_grid: Option<Arc<MiGrid>>,
-        resolved_refs: [Option<Arc<RefFrameData>>; 3],
-        prev_segment_ids: Arc<Vec<u8>>,
+        refs: FrameRefs,
         collect_counts: bool,
         recycled: RecycledBuffers,
     ) -> Self {
+        let FrameRefs {
+            use_prev_frame_mvs,
+            prev_mi_grid,
+            resolved_refs,
+            prev_segment_ids,
+        } = refs;
         let image_size = header::compute_image_size(header.width, header.height);
         let grid_cols = (image_size.sb64_cols * 8) as usize;
         let grid_rows = (image_size.sb64_rows * 8) as usize;
@@ -1089,13 +1112,15 @@ impl TileDecoder {
         crate::loop_filter::loop_filter_frame_with_pool(
             &mut self.planes,
             &self.mi_grid,
-            self.mi_cols,
-            self.mi_rows,
-            self.subsampling_x,
-            self.subsampling_y,
+            crate::loop_filter::LoopFilterFrameGeom {
+                mi_cols: self.mi_cols,
+                mi_rows: self.mi_rows,
+                subsampling_x: self.subsampling_x,
+                subsampling_y: self.subsampling_y,
+                bit_depth: self.bit_depth,
+            },
             lf,
             &self.segmentation,
-            self.bit_depth,
             pool,
         );
     }
@@ -1382,16 +1407,7 @@ impl TileDecoder {
             }
         }
 
-        let eob_total = self.residual(
-            r,
-            row,
-            col,
-            &info,
-            block_mvs.as_ref(),
-            avail_u,
-            avail_l,
-            is_inter,
-        );
+        let eob_total = self.residual(r, (row, col), &info, block_mvs.as_ref(), avail_u, avail_l);
         // Spec §6.4.4: when is_inter && subsize >= BLOCK_8X8 && EobTotal == 0, retroactively
         // set skip to 1 (since it turns out there was actually no residual at all).
         if is_inter && subsize >= BLOCK_8X8 && eob_total == 0 {

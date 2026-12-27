@@ -29,50 +29,38 @@ fn load_clamped_left(plane: &Plane, x: usize, y: usize, max_y: usize, dst: &mut 
     }
 }
 
+/// Parameters for [`predict_intra`] (spec §8.5.1) and its AVX2/scalar implementations.
+#[derive(Clone, Copy)]
+pub struct IntraPredictParams {
+    pub x: usize,
+    pub y: usize,
+    pub have_left: bool,
+    pub have_above: bool,
+    pub not_on_right: bool,
+    pub tx_size: u8,
+    pub mode: u8,
+    pub max_x: usize,
+    pub max_y: usize,
+    pub bit_depth: u8,
+}
+
 /// Spec §8.5.1's `predict_intra` process.
 ///
-/// `x`/`y` are absolute pixel coordinates within `plane`; `max_x`/`max_y` are
+/// `p.x`/`p.y` are absolute pixel coordinates within `plane`; `p.max_x`/`p.max_y` are
 /// the spec's `maxX`/`maxY` (= the maximum coordinates that may be
 /// referenced within the plane).
 ///
 /// Dispatches `V_PRED`, `H_PRED`, `DC_PRED`, and `TM_PRED` to AVX2 when available; falls back
 /// to `predict_intra_scalar` for the six directional modes, `VP9DEC_NO_SIMD=1`, and
 /// non-x86_64 targets.
-#[allow(clippy::too_many_arguments)]
-pub fn predict_intra(
-    plane: &mut Plane,
-    x: usize,
-    y: usize,
-    have_left: bool,
-    have_above: bool,
-    not_on_right: bool,
-    tx_size: u8,
-    mode: u8,
-    max_x: usize,
-    max_y: usize,
-    bit_depth: u8,
-) {
+pub fn predict_intra(plane: &mut Plane, p: IntraPredictParams) {
     #[cfg(target_arch = "x86_64")]
-    if matches!(mode, V_PRED | H_PRED | DC_PRED | TM_PRED) && crate::simd::avx2_enabled() {
-        predict_intra_avx2(
-            plane, x, y, have_left, have_above, tx_size, mode, max_x, max_y, bit_depth,
-        );
+    if matches!(p.mode, V_PRED | H_PRED | DC_PRED | TM_PRED) && crate::simd::avx2_enabled() {
+        predict_intra_avx2(plane, p);
         return;
     }
 
-    predict_intra_scalar(
-        plane,
-        x,
-        y,
-        have_left,
-        have_above,
-        not_on_right,
-        tx_size,
-        mode,
-        max_x,
-        max_y,
-        bit_depth,
-    );
+    predict_intra_scalar(plane, p);
 }
 
 /// Runs `f(dst_base, above)` borrowing row `y - 1` strictly within `[local_x..local_x + size]`
@@ -80,7 +68,6 @@ pub fn predict_intra(
 /// Uses `plane.base_ptr_mut()` without ever forming an overlapping full-plane `&mut [u16]` slice.
 #[cfg(target_arch = "x86_64")]
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn with_above_row<F: FnOnce(*mut u16, Option<&[u16]>)>(
     plane: &mut Plane,
     x: usize,
@@ -108,19 +95,19 @@ fn with_above_row<F: FnOnce(*mut u16, Option<&[u16]>)>(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-fn predict_intra_avx2(
-    plane: &mut Plane,
-    x: usize,
-    y: usize,
-    have_left: bool,
-    have_above: bool,
-    tx_size: u8,
-    mode: u8,
-    max_x: usize,
-    max_y: usize,
-    bit_depth: u8,
-) {
+fn predict_intra_avx2(plane: &mut Plane, p: IntraPredictParams) {
+    let IntraPredictParams {
+        x,
+        y,
+        have_left,
+        have_above,
+        tx_size,
+        mode,
+        max_x,
+        max_y,
+        bit_depth,
+        ..
+    } = p;
     let log2_size = (tx_size as u32) + 2;
     let size = 1usize << log2_size;
     let pw = plane.stride();
@@ -193,7 +180,16 @@ fn predict_intra_avx2(
                 // SAFETY: avx2_enabled() confirmed; neighbor slices and block bounds hold.
                 unsafe {
                     crate::simd::intra_pred_dc_avx2(
-                        dst, pw, local_x, y, above_opt, left_opt, log2_size, bit_depth,
+                        crate::simd::DstPlanePtr {
+                            base: dst,
+                            stride: pw,
+                            x: local_x,
+                            y,
+                        },
+                        above_opt,
+                        left_opt,
+                        log2_size,
+                        bit_depth,
                     );
                 }
             });
@@ -217,10 +213,12 @@ fn predict_intra_avx2(
                 // SAFETY: avx2_enabled() confirmed; neighbor slices and block bounds hold.
                 unsafe {
                     crate::simd::intra_pred_tm_avx2(
-                        dst,
-                        pw,
-                        local_x,
-                        y,
+                        crate::simd::DstPlanePtr {
+                            base: dst,
+                            stride: pw,
+                            x: local_x,
+                            y,
+                        },
                         above,
                         &left_buf[..size],
                         top_left,
@@ -237,20 +235,19 @@ fn predict_intra_avx2(
 /// Scalar body of [`predict_intra`] (spec §8.5.1 verbatim): the always-kept fallback for
 /// directional modes, `VP9DEC_NO_SIMD=1`, and non-x86_64, and the bit-exactness oracle
 /// `tests/unit/simd.rs` pins the intra AVX2 kernels against (hence `pub(crate)`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn predict_intra_scalar(
-    plane: &mut Plane,
-    x: usize,
-    y: usize,
-    have_left: bool,
-    have_above: bool,
-    not_on_right: bool,
-    tx_size: u8,
-    mode: u8,
-    max_x: usize,
-    max_y: usize,
-    bit_depth: u8,
-) {
+pub(crate) fn predict_intra_scalar(plane: &mut Plane, p: IntraPredictParams) {
+    let IntraPredictParams {
+        x,
+        y,
+        have_left,
+        have_above,
+        not_on_right,
+        tx_size,
+        mode,
+        max_x,
+        max_y,
+        bit_depth,
+    } = p;
     let log2_size = (tx_size as u32) + 2;
     let size = 1usize << log2_size;
     let base = 1i32 << (bit_depth - 1);

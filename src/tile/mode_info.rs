@@ -6,7 +6,7 @@
 //! (`find_mv_refs` and friends) lives in `tile::mv_pred`.
 
 use super::mv_pred::{Mv, ZERO_MV, use_mv_hp};
-use super::{MiInfo, TileDecoder, TileError};
+use super::{BlockHeader, MiInfo, TileDecoder, TileError};
 use crate::bool_coder::BoolDecoder;
 use crate::common::INTRA_FRAME;
 use crate::header::{SEG_LVL_REF_FRAME, SEG_LVL_SKIP};
@@ -33,6 +33,14 @@ pub(super) struct NeighborRefInfo {
     pub(super) above_intra: bool,
     pub(super) left_single: bool,
     pub(super) above_single: bool,
+}
+
+/// Per-reference-list MV prediction candidates (`NearestMv`, `NearMv`, `BestMv`) for one block.
+#[derive(Clone, Copy)]
+struct RefMvCandidates {
+    nearest: [Mv; 2],
+    near: [Mv; 2],
+    best: [Mv; 2],
 }
 
 /// Sentinel used by [`TileDecoder::interp_filter_ctx`] when a neighbor is unavailable, intra,
@@ -341,7 +349,17 @@ impl TileDecoder {
         );
 
         if is_inter {
-            self.inter_block_mode_info(r, row, col, mi_size, tx_size, skip, segment_id, &neighbors)
+            self.inter_block_mode_info(
+                r,
+                (row, col),
+                BlockHeader {
+                    mi_size,
+                    tx_size,
+                    skip,
+                    segment_id,
+                },
+                &neighbors,
+            )
         } else {
             Ok((
                 self.intra_block_mode_info(r, mi_size, tx_size, skip, segment_id)?,
@@ -513,25 +531,21 @@ impl TileDecoder {
 
     /// Decodes per-subblock inter modes and MVs for a sub-8x8 inter block (`mi_size < BLOCK_8X8`),
     /// returning `(last_y_mode, block_mvs)`.
-    #[allow(clippy::too_many_arguments)]
     fn decode_sub8x8_inter_mvs(
         &mut self,
         r: &mut BoolDecoder,
-        row: u32,
-        col: u32,
+        pos: (u32, u32),
         mi_size: u8,
         ref_frame: [u8; 2],
-        n_refs: usize,
-        mode_context: &[u8; 4],
-        mut nearest_mv: [Mv; 2],
-        mut near_mv: [Mv; 2],
-        best_mv: [Mv; 2],
+        ctx: usize,
+        mut mvs: RefMvCandidates,
     ) -> (u8, [[[i32; 2]; 4]; 2]) {
+        let (row, col) = pos;
+        let n_refs = 1 + (ref_frame[1] > INTRA_FRAME) as usize;
         let mut block_mvs = [[[0i32; 2]; 4]; 2];
         let mut y_mode = ZEROMV;
         let num4x4w = NUM_4X4_BLOCKS_WIDE_LOOKUP[mi_size as usize] as u32;
         let num4x4h = NUM_4X4_BLOCKS_HIGH_LOOKUP[mi_size as usize] as u32;
-        let ctx = mode_context[ref_frame[0] as usize] as usize;
         let mut idy = 0u32;
         while idy < 2 {
             let mut idx = 0u32;
@@ -546,14 +560,13 @@ impl TileDecoder {
                             mi_size,
                             block,
                             ref_frame[j],
-                            j,
-                            &block_mvs,
+                            &block_mvs[j],
                         );
-                        nearest_mv[j] = nm;
-                        near_mv[j] = nr;
+                        mvs.nearest[j] = nm;
+                        mvs.near[j] = nr;
                     }
                 }
-                let mv = self.assign_mv(r, y_mode, n_refs, nearest_mv, near_mv, best_mv);
+                let mv = self.assign_mv(r, y_mode, n_refs, mvs);
                 for y2 in 0..num4x4h {
                     for x2 in 0..num4x4w {
                         let b = ((idy + y2) * 2 + idx + x2) as usize;
@@ -570,23 +583,26 @@ impl TileDecoder {
     }
 
     /// `inter_block_mode_info( )` (spec §6.4.16).
-    #[allow(clippy::too_many_arguments)]
     fn inter_block_mode_info(
         &mut self,
         r: &mut BoolDecoder,
-        row: u32,
-        col: u32,
-        mi_size: u8,
-        tx_size: u8,
-        skip: bool,
-        segment_id: u8,
+        pos: (u32, u32),
+        header: BlockHeader,
         n: &NeighborRefInfo,
     ) -> Result<(MiInfo, Option<super::BlockMvs>), TileError> {
+        let (row, col) = pos;
+        let BlockHeader {
+            mi_size,
+            segment_id,
+            ..
+        } = header;
         let ref_frame = self.read_ref_frames(r, n, segment_id);
 
-        let mut nearest_mv: [Mv; 2] = [ZERO_MV; 2];
-        let mut near_mv: [Mv; 2] = [ZERO_MV; 2];
-        let mut best_mv: [Mv; 2] = [ZERO_MV; 2];
+        let mut mvs = RefMvCandidates {
+            nearest: [ZERO_MV; 2],
+            near: [ZERO_MV; 2],
+            best: [ZERO_MV; 2],
+        };
         let mut mode_context = [0u8; 4];
 
         for j in 0..2 {
@@ -594,58 +610,37 @@ impl TileDecoder {
                 let (ref_list_mv, ctx) = self.find_mv_refs(row, col, mi_size, ref_frame[j], -1);
                 mode_context[ref_frame[j] as usize] = ctx;
                 let (nearest, near, best) = self.find_best_ref_mvs(row, col, mi_size, ref_list_mv);
-                nearest_mv[j] = nearest;
-                near_mv[j] = near;
-                best_mv[j] = best;
+                mvs.nearest[j] = nearest;
+                mvs.near[j] = near;
+                mvs.best[j] = best;
             }
         }
 
         let is_compound = ref_frame[1] > INTRA_FRAME;
         let n_refs = 1 + is_compound as usize;
+        let ctx = mode_context[ref_frame[0] as usize] as usize;
 
         // §6.4.16: when seg_feature_active(SEG_LVL_SKIP), y_mode is forced to ZEROMV without
         // reading inter_mode. Bitstream conformance guarantees MiSize >= BLOCK_8X8 whenever
         // seg_feature_active(SEG_LVL_SKIP) is set here.
         let mut y_mode = ZEROMV;
         if !self.seg_feature_active(segment_id, SEG_LVL_SKIP) && mi_size >= BLOCK_8X8 {
-            y_mode = self.read_inter_y_mode(r, mode_context[ref_frame[0] as usize] as usize);
+            y_mode = self.read_inter_y_mode(r, ctx);
         }
 
         let interp_filter = self.read_interp_filter(r, row, col, n);
 
         let (mv, block_mvs) = if mi_size < BLOCK_8X8 {
-            let (sub_y_mode, mvs) = self.decode_sub8x8_inter_mvs(
-                r,
-                row,
-                col,
-                mi_size,
-                ref_frame,
-                n_refs,
-                &mode_context,
-                nearest_mv,
-                near_mv,
-                best_mv,
-            );
+            let (sub_y_mode, sub_mvs) =
+                self.decode_sub8x8_inter_mvs(r, pos, mi_size, ref_frame, ctx, mvs);
             y_mode = sub_y_mode;
-            ([mvs[0][3], mvs[1][3]], Some(mvs))
+            ([sub_mvs[0][3], sub_mvs[1][3]], Some(sub_mvs))
         } else {
-            (
-                self.assign_mv(r, y_mode, n_refs, nearest_mv, near_mv, best_mv),
-                None,
-            )
+            (self.assign_mv(r, y_mode, n_refs, mvs), None)
         };
 
         Ok((
-            MiInfo::new_inter(
-                skip,
-                tx_size,
-                mi_size,
-                y_mode,
-                segment_id,
-                ref_frame,
-                mv,
-                interp_filter,
-            ),
+            MiInfo::new_inter(header, y_mode, ref_frame, mv, interp_filter),
             block_mvs,
         ))
     }
@@ -656,16 +651,14 @@ impl TileDecoder {
         r: &mut BoolDecoder,
         y_mode: u8,
         n_refs: usize,
-        nearest_mv: [Mv; 2],
-        near_mv: [Mv; 2],
-        best_mv: [Mv; 2],
+        mvs: RefMvCandidates,
     ) -> [Mv; 2] {
         let mut mv = [ZERO_MV; 2];
         for (i, slot) in mv.iter_mut().enumerate().take(n_refs) {
             *slot = match y_mode {
-                NEWMV => self.read_mv(r, best_mv[i]),
-                NEARESTMV => nearest_mv[i],
-                NEARMV => near_mv[i],
+                NEWMV => self.read_mv(r, mvs.best[i]),
+                NEARESTMV => mvs.nearest[i],
+                NEARMV => mvs.near[i],
                 _ => ZERO_MV, // ZEROMV
             };
         }

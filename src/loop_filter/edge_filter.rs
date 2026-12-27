@@ -157,18 +157,23 @@ pub(super) struct EdgeFilterParams {
     pub(super) bit_depth: u8,
 }
 
+/// Boundary coordinates and frame subsampling/dimensions for [`filter_size_process`].
+#[derive(Clone, Copy)]
+pub(super) struct FilterBoundary {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) sub_x: u32,
+    pub(super) sub_y: u32,
+    pub(super) mi_cols: u32,
+    pub(super) mi_rows: u32,
+}
+
 /// Spec §8.8.3 "Filter size process".
-#[allow(clippy::too_many_arguments)]
 pub(super) fn filter_size_process(
     tx_sz: u8,
     is_32_edge: bool,
     pass: FilterPass,
-    x: u32,
-    y: u32,
-    sub_x: u32,
-    sub_y: u32,
-    mi_cols: u32,
-    mi_rows: u32,
+    boundary: FilterBoundary,
 ) -> u8 {
     let base_size = if tx_sz == TX_4X4 && is_32_edge {
         TX_8X8
@@ -177,8 +182,8 @@ pub(super) fn filter_size_process(
     };
 
     let luma_boundary = match pass {
-        FilterPass::Vertical => sub_x == 1 && (x >> 3) == mi_cols - 1,
-        FilterPass::Horizontal => sub_y == 1 && (y >> 3) == mi_rows - 1,
+        FilterPass::Vertical => boundary.sub_x == 1 && (boundary.x >> 3) == boundary.mi_cols - 1,
+        FilterPass::Horizontal => boundary.sub_y == 1 && (boundary.y >> 3) == boundary.mi_rows - 1,
     };
     if base_size == TX_16X16 && luma_boundary {
         TX_8X8

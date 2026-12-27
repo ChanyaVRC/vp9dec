@@ -206,16 +206,20 @@ fn avx2_horiz8_matches_scalar_sample_filtering() {
         // are all in bounds.
         unsafe {
             crate::simd::loop_filter_horiz8_avx2(
-                plane_simd.as_mut_slice().as_mut_ptr(),
-                width,
-                0,
-                y0,
-                &eligible,
-                &is_tx8,
-                &is_tx16,
-                &limit,
-                &blimit,
-                &thresh,
+                crate::simd::DstPlanePtr {
+                    base: plane_simd.as_mut_slice().as_mut_ptr(),
+                    stride: width,
+                    x: 0,
+                    y: y0,
+                },
+                &crate::simd::LoopFilterLanes {
+                    eligible: &eligible,
+                    is_tx8: &is_tx8,
+                    is_tx16: &is_tx16,
+                    limit: &limit,
+                    blimit: &blimit,
+                    thresh: &thresh,
+                },
                 8,
             );
         }
@@ -311,16 +315,20 @@ fn avx2_vert8_matches_scalar_sample_filtering() {
         // 0..=15) are in bounds across all 8 rows (y0==0, rows 0..=7).
         unsafe {
             crate::simd::loop_filter_vert8_avx2(
-                plane_simd.as_mut_slice().as_mut_ptr(),
-                width,
-                x0,
-                0,
-                &eligible,
-                &is_tx8,
-                &is_tx16,
-                &limit,
-                &blimit,
-                &thresh,
+                crate::simd::DstPlanePtr {
+                    base: plane_simd.as_mut_slice().as_mut_ptr(),
+                    stride: width,
+                    x: x0,
+                    y: 0,
+                },
+                &crate::simd::LoopFilterLanes {
+                    eligible: &eligible,
+                    is_tx8: &is_tx8,
+                    is_tx16: &is_tx16,
+                    limit: &limit,
+                    blimit: &blimit,
+                    thresh: &thresh,
+                },
                 8,
             );
         }

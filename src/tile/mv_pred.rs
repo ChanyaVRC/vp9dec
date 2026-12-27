@@ -283,7 +283,6 @@ impl TileDecoder {
     }
 
     /// `append_sub8x8_mvs( block, refList )` (spec §6.5.14). The return value is `(NearestMv, NearMv)`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn append_sub8x8_mvs(
         &self,
         row: u32,
@@ -291,8 +290,7 @@ impl TileDecoder {
         mi_size: u8,
         block: i32,
         ref_frame: u8,
-        ref_list: usize,
-        block_mvs: &[[Mv; 4]; 2],
+        block_mvs: &[Mv; 4],
     ) -> (Mv, Mv) {
         let (ref_list_mv, _ctx) = self.find_mv_refs(row, col, mi_size, ref_frame, block);
         // Fixed-size list (never holds more than 2 entries) + length counter, the same
@@ -306,13 +304,13 @@ impl TileDecoder {
             sub8x8[1] = ref_list_mv[1];
             len = 2;
         } else if block <= 2 {
-            sub8x8[0] = block_mvs[ref_list][0];
+            sub8x8[0] = block_mvs[0];
             len = 1;
         } else {
-            sub8x8[0] = block_mvs[ref_list][2];
+            sub8x8[0] = block_mvs[2];
             len = 1;
             for &idx in &[1usize, 0] {
-                add_mv_ref_list(&mut sub8x8, &mut len, block_mvs[ref_list][idx]);
+                add_mv_ref_list(&mut sub8x8, &mut len, block_mvs[idx]);
             }
         }
         for &cand in ref_list_mv.iter().take(2) {
