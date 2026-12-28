@@ -28,13 +28,10 @@ fn default_probs_sentinel() -> Arc<CompressedHeaderProbs> {
     Arc::clone(DEFAULT.get_or_init(|| Arc::new(CompressedHeaderProbs::default())))
 }
 
-/// Test-only knob: forces [`TileDecoder::decode_tiles`] down the sequential loop even when the
-/// tile-parallel fast path would engage, so tests can assert that the parallel and sequential
-/// decodes of a multi-tile stream are byte-identical (see `tests/tile_parallel_test.rs`).
-/// Compiled only for test builds (the self-referential `test-support` dev-dependency).
-#[cfg(feature = "test-support")]
-pub static FORCE_SEQUENTIAL_TILES: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// Upper bound on tile-column worker threads, aligned with `MAX_LF_WAVEFRONT_THREADS` in
+/// `loop_filter.rs` so high-core hosts and wide multi-tile streams cannot spawn unbounded
+/// resident OS threads per [`crate::Decoder`].
+pub(super) const MAX_TILE_WORKERS: usize = 8;
 
 /// Test/benchmark-only override for the worker count reported to tile dispatch. Zero keeps the
 /// platform's [`std::thread::available_parallelism`] result; a positive value makes the
@@ -48,13 +45,13 @@ pub(super) fn available_tile_workers() -> usize {
     {
         let forced = FORCE_TILE_WORKERS.load(std::sync::atomic::Ordering::Relaxed);
         if forced > 0 {
-            return forced;
+            return forced.min(MAX_TILE_WORKERS);
         }
     }
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
-        .max(1)
+        .clamp(1, MAX_TILE_WORKERS)
 }
 
 /// Raw pointer wrapper allowing each `parallel_for` worker `i` to access its own unique element
@@ -446,6 +443,7 @@ impl TileDecoder {
             for w in &mut workers {
                 w.release_frame_refs();
             }
+            workers.extend(existing);
             parked = workers;
             if first_err.is_some() {
                 break;

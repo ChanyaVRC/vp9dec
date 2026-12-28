@@ -14,31 +14,36 @@
 //! [`crate::Decoder::decode_frame`] takes such a chunk directly and runs it through
 //! [`split_superframe`] internally, decoding each contained VP9 frame in turn.
 
+use crate::DecodeError;
+
 /// Splits one container chunk into the VP9 frame(s) it contains, in decode order.
 ///
-/// If `data` doesn't end with a valid superframe index, returns `data` itself as the sole
+/// If `data` doesn't end with matching superframe markers, returns `data` itself as the sole
 /// element (the common case: one chunk == one VP9 frame).
-pub fn split_superframe(data: &[u8]) -> Vec<&[u8]> {
-    parse_superframe_index(data).unwrap_or_else(|| vec![data])
-}
-
-fn parse_superframe_index(data: &[u8]) -> Option<Vec<&[u8]>> {
-    let marker = *data.last()?;
+///
+/// # Errors
+///
+/// Returns [`DecodeError::TruncatedFrame`] if a matching superframe index's declared frame
+/// sizes overflow, exceed the payload, or leave trailing unindexed payload bytes.
+pub fn split_superframe(data: &[u8]) -> Result<Vec<&[u8]>, DecodeError> {
+    let Some(&marker) = data.last() else {
+        return Ok(vec![data]);
+    };
     if marker & 0xe0 != 0xc0 {
-        return None;
+        return Ok(vec![data]);
     }
     let bytes_per_framesize = (((marker >> 3) & 0x3) + 1) as usize;
     let num_frames = ((marker & 0x7) + 1) as usize;
     let index_size = 2 + bytes_per_framesize * num_frames;
     if data.len() < index_size {
-        return None;
+        return Ok(vec![data]);
     }
     let index = &data[data.len() - index_size..];
     // The marker byte is duplicated at the start of the index; a mismatch means this isn't
     // actually a superframe index (spec: "go to the first byte of the superframe index, and
     // check that it matches the last byte of the superframe index").
     if index[0] != marker {
-        return None;
+        return Ok(vec![data]);
     }
 
     let mut sizes = [0usize; 8];
@@ -56,11 +61,20 @@ fn parse_superframe_index(data: &[u8]) -> Option<Vec<&[u8]>> {
     let mut frames = Vec::with_capacity(num_frames);
     let mut offset = 0usize;
     for &size in &sizes[..num_frames] {
-        let end = offset.checked_add(size)?;
-        frames.push(payload.get(offset..end)?);
+        let end = offset
+            .checked_add(size)
+            .ok_or(DecodeError::TruncatedFrame)?;
+        frames.push(
+            payload
+                .get(offset..end)
+                .ok_or(DecodeError::TruncatedFrame)?,
+        );
         offset = end;
     }
-    Some(frames)
+    if offset != payload.len() {
+        return Err(DecodeError::TruncatedFrame);
+    }
+    Ok(frames)
 }
 
 #[cfg(test)]

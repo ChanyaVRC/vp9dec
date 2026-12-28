@@ -249,7 +249,10 @@ fn discover_regions(chunks: &[Vec<u8>]) -> Vec<Region> {
 
     for (chunk_index, chunk) in chunks.iter().enumerate() {
         let mut frame_offset = 0usize;
-        for frame in vp9dec::superframe::split_superframe(chunk) {
+        let Ok(frames) = vp9dec::superframe::split_superframe(chunk) else {
+            continue;
+        };
+        for frame in frames {
             if constituents_seen >= CONSTITUENT_CAP {
                 return regions;
             }

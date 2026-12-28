@@ -13,8 +13,9 @@
 //! (`TileDecoder::tokens_and_reconstruct`, spec §6.4.24-6.4.26) -> inverse quantization,
 //! inverse transform, and reconstruction (spec §8.6.2), writing the result into the frame
 //! buffers in [`TileDecoder::planes`].
-//! The loop filter (spec §8.8) is applied separately, via [`TileDecoder::apply_loop_filter`],
-//! after all tiles in the frame have been decoded.
+//! The loop filter (spec §8.8) is applied separately, via
+//! [`crate::loop_filter::loop_filter_frame_with_pool`], after all tiles in the frame have been
+//! decoded.
 //!
 //! W5 split this module's implementation across a `tile/` directory of submodules (this file
 //! remains the hub: the `TileDecoder` struct/fields and the tile/superblock/partition/block
@@ -39,7 +40,7 @@ pub use mv_pred::Mv;
 /// Per-ref-list 4 sub-block MVs for a sub-8x8 inter block (`[ref_list][sub_idx]`).
 pub(super) type BlockMvs = [[Mv; 4]; 2];
 #[cfg(feature = "test-support")]
-pub use parallel::{FORCE_SEQUENTIAL_TILES, FORCE_TILE_WORKERS};
+pub use parallel::FORCE_TILE_WORKERS;
 
 use std::fmt;
 use std::sync::Arc;
@@ -511,14 +512,18 @@ impl MiGrid {
     }
 
     /// Detaches any borrowed raw pointer before parking a worker in `tile_worker_pool`, keeping
-    /// `sub_mvs` capacity for reuse.
+    /// modest `sub_mvs` capacity for reuse while releasing oversized allocations.
     pub(super) fn detach_strip(&mut self) {
         self.cols = 0;
         self.rows = 0;
         self.stride = 0;
         self.col0 = 0;
         self.storage = MiStorage::Owned(Vec::new());
-        self.sub_mvs.clear();
+        if self.sub_mvs.capacity() > 4096 {
+            self.sub_mvs = Vec::new();
+        } else {
+            self.sub_mvs.clear();
+        }
     }
 
     /// Mutable raw base pointer for an owned whole-frame `MiGrid` (used by `decode_tiles_parallel`
@@ -1075,13 +1080,6 @@ impl TileDecoder {
         &self.mi_grid
     }
 
-    /// Consumes `self` and hands back the finished `MiGrid` by value (no clone), for the
-    /// caller to stash as next frame's `prev_mi_grid`. Must be the last thing done with this
-    /// `TileDecoder` -- call any other accessor (`planes()`, `counts()`, etc.) first.
-    pub fn into_mi_grid(self) -> MiGrid {
-        self.mi_grid
-    }
-
     /// Returns a reference to the decoded plane buffers (`CurrFrame`).
     /// Index 0=Y, 1=U, 2=V. The buffers have a size rounded up to the superblock boundary,
     /// so the caller must crop to the display size
@@ -1090,24 +1088,12 @@ impl TileDecoder {
         &self.planes
     }
 
-    /// Applies the loop filter (spec §8.8, [`crate::loop_filter`]) to the decoded `planes`.
-    pub fn apply_loop_filter(&mut self, lf: &header::LoopFilterParams) {
-        self.apply_loop_filter_inner(lf, None);
-    }
-
-    /// Like [`Self::apply_loop_filter`], reusing `pool`'s persistent worker threads.
+    /// Applies the loop filter (spec §8.8, [`crate::loop_filter`]) to the decoded `planes`,
+    /// reusing `pool`'s persistent worker threads.
     pub(crate) fn apply_loop_filter_with_pool(
         &mut self,
         lf: &header::LoopFilterParams,
         pool: &mut crate::thread_pool::ThreadPool,
-    ) {
-        self.apply_loop_filter_inner(lf, Some(pool));
-    }
-
-    fn apply_loop_filter_inner(
-        &mut self,
-        lf: &header::LoopFilterParams,
-        pool: Option<&mut crate::thread_pool::ThreadPool>,
     ) {
         crate::loop_filter::loop_filter_frame_with_pool(
             &mut self.planes,
@@ -1168,11 +1154,7 @@ impl TileDecoder {
         // the right is undecoded in raster order), so each decodes on its own worker thread and
         // its column strip is merged back -- bit-identical to the sequential path. tile_rows > 1
         // (above-context crosses tile-row boundaries) and the single-column case stay sequential.
-        let use_parallel = tile_cols > 1 && tile_rows == 1;
-        #[cfg(feature = "test-support")]
-        let use_parallel =
-            use_parallel && !FORCE_SEQUENTIAL_TILES.load(std::sync::atomic::Ordering::Relaxed);
-        if use_parallel {
+        if tile_cols > 1 && tile_rows == 1 {
             let max_workers = parallel::available_tile_workers();
             if max_workers > 1 {
                 return self.decode_tiles_parallel(data, tile_cols, max_workers, pool, worker_pool);

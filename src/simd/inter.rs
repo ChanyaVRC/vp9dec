@@ -222,14 +222,14 @@ fn madd_8tap_256(s: [__m256i; 8], c: [__m256i; 4]) -> (__m256i, __m256i) {
 }
 
 /// Unified 1D subpel filter (`tap_step == 1` for horizontal, `src_stride` for vertical), writing
-/// `rows` rows of `w` (`4` or multiple of `8`) `u16` samples into `dst` (stride `dst_stride`),
+/// `rows` rows of `w` (`4 | 8 | 16 | 32 | 64`) `u16` samples into `dst` (stride `dst_stride`),
 /// with optional compound averaging. Keeping `tap_step` as a runtime register halves monomorphized
 /// `.text` size without hurting throughput.
 ///
 /// # Safety
-/// Caller must confirm `avx2_enabled()`, `w` is 4 or a multiple of 8, `src` valid for all tap
-/// reads across `rows` rows at `src_stride`/`tap_step`, and `dst` valid for `rows` rows of `w`
-/// `u16` writes at `dst_stride` (initialized when `COMPOUND`).
+/// Caller must confirm `avx2_enabled()`, `matches!(w, 4 | 8 | 16 | 32 | 64)`, `src` valid for all
+/// tap reads across `rows` rows at `src_stride`/`tap_step`, and `dst` valid for `rows` rows of
+/// `w` `u16` writes at `dst_stride` (initialized when `compound`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 #[expect(
@@ -249,6 +249,7 @@ unsafe fn convolve_1d_u16_avx2<S: RefSample>(
     max_val: i32,
     compound: bool,
 ) {
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     if w <= 8 {
         let round_add = _mm_set1_epi32(64);
         let zero = _mm_setzero_si128();
@@ -358,8 +359,8 @@ unsafe fn convolve_1d_u16_avx2<S: RefSample>(
 /// Full-pel copy (or compound average via `VPAVGW`/`PAVGW`) for `fx == 0 && fy == 0`.
 ///
 /// # Safety
-/// Caller must confirm `avx2_enabled()`, `w` is 4 or a multiple of 8, `src` valid for `h` rows
-/// of `w` `S` reads at `src_stride`, and `dst` valid for `h` rows of `w` `u16` writes at
+/// Caller must confirm `avx2_enabled()`, `matches!(w, 4 | 8 | 16 | 32 | 64)`, `src` valid for `h`
+/// rows of `w` `S` reads at `src_stride`, and `dst` valid for `h` rows of `w` `u16` writes at
 /// `dst_stride` (initialized when `compound`).
 #[inline(never)]
 #[target_feature(enable = "avx2")]
@@ -372,6 +373,7 @@ unsafe fn copy_u16_avx2<S: RefSample>(
     h: usize,
     compound: bool,
 ) {
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     if w <= 8 {
         for r in 0..h {
             // SAFETY: row `r` of `src`/`dst` holds `w` (4 or 8) samples (function contract).
@@ -401,14 +403,15 @@ unsafe fn copy_u16_avx2<S: RefSample>(
     }
 }
 
-/// Direct-to-plane unscaled AVX2 inter prediction (`x_step == y_step == 16`, `w` is 4 or a
-/// multiple of 8). Writes `u16` output straight into `dst_base` at `(dst_x, dst_y)` (or averages
-/// with existing `dst_base` via `VPAVGW`/`PAVGW` when `compound == true`).
+/// Direct-to-plane unscaled AVX2 inter prediction (`x_step == y_step == 16`,
+/// `w` in `{4, 8, 16, 32, 64}`). Writes `u16` output straight into `dst_base` at `(dst_x, dst_y)`
+/// (or averages with existing `dst_base` via `VPAVGW`/`PAVGW` when `compound == true`).
 ///
 /// # Safety
-/// Caller must confirm `avx2_enabled()`, that `dst_base` holds rows `dst_y..dst_y + h` x cols
-/// `dst_x..dst_x + w` (stride `dst_width`), and that `ref_data` (stride `ref_width`) covers every
-/// source pixel read by the active `(fx, fy)` branch.
+/// Caller must confirm `avx2_enabled()`, `matches!(w, 4 | 8 | 16 | 32 | 64)`,
+/// `h <= MAX_BLOCK_DIM`, that `dst_base` holds rows `dst_y..dst_y + h` x cols `dst_x..dst_x + w`
+/// (stride `dst_width`), and that `ref_data` (stride `ref_width`) covers every source pixel read
+/// by the active `(fx, fy)` branch.
 #[target_feature(enable = "avx2")]
 #[expect(
     clippy::too_many_arguments,
@@ -432,7 +435,7 @@ pub(crate) unsafe fn block_inter_predict_u16_avx2<S: RefSample>(
     compound: bool,
 ) {
     debug_assert!(dst_x + w <= dst_width);
-    debug_assert!(w == 4 || w.is_multiple_of(8));
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     // SAFETY: the destination block lies inside the plane (function contract).
     let dst = unsafe { dst_base.add(dst_y * dst_width + dst_x) };
@@ -529,6 +532,7 @@ pub(crate) unsafe fn block_inter_predict_u16_avx2<S: RefSample>(
 ///
 /// # Safety
 /// The caller must have confirmed `avx2_enabled()`, and must guarantee:
+/// `matches!(w, 4 | 8 | 16 | 32 | 64)`; `h <= MAX_BLOCK_DIM`;
 /// `ref_stride >= ref_width`; `ref_data.len() >= ref_stride * ref_height`;
 /// `intermediate_height <= MAX_INTERMEDIATE_HEIGHT`; horizontal source span
 /// `<= MAX_INTERMEDIATE_HEIGHT`; and `dst_base` holds rows `dst_y..dst_y + h` x cols
@@ -559,7 +563,7 @@ pub(crate) unsafe fn block_inter_predict_scaled_u16_avx2(
     max_val: i32,
     compound: bool,
 ) {
-    debug_assert!(w == 4 || w.is_multiple_of(8));
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert!(intermediate_height <= MAX_INTERMEDIATE_HEIGHT);
     debug_assert!(ref_stride >= ref_width);
@@ -755,9 +759,9 @@ pub(crate) struct UnscaledInterTestArgs {
 /// [`block_inter_predict_u16_avx2`]).
 ///
 /// # Safety
-/// Same contract as before: caller confirms `avx2_enabled()` and that rows
-/// `args.src_row0..args.src_row0 + args.intermediate_height` and cols
-/// `args.src_col0..args.src_col0 + args.w + 7` lie in `ref_data` (stride `ref_width`).
+/// Same contract as before: caller confirms `avx2_enabled()`, `matches!(args.w, 4 | 8 | 16 | 32 | 64)`,
+/// `args.h <= MAX_BLOCK_DIM`, and that rows `args.src_row0..args.src_row0 + args.intermediate_height`
+/// and cols `args.src_col0..args.src_col0 + args.w + 7` lie in `ref_data` (stride `ref_width`).
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
 pub unsafe fn block_inter_predict_avx2(
@@ -777,7 +781,7 @@ pub unsafe fn block_inter_predict_avx2(
         interp_filter,
         max_val,
     } = args;
-    debug_assert!(w == 4 || w.is_multiple_of(8));
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert!(intermediate_height <= MAX_INTERMEDIATE_HEIGHT);
     debug_assert_eq!(pred.len(), w * h);
@@ -881,7 +885,8 @@ pub unsafe fn block_inter_predict_scaled_avx2(
 /// writing all `w * h` output samples to `pred_ptr` (allowing uninitialized stack scratch).
 ///
 /// # Safety
-/// Caller must confirm `avx2_enabled()`, `ref_stride >= ref_width`,
+/// Caller must confirm `avx2_enabled()`, `matches!(w, 4 | 8 | 16 | 32 | 64)`,
+/// `h <= MAX_BLOCK_DIM`, `ref_stride >= ref_width`,
 /// `ref_data.len() >= ref_stride * ref_height`, `intermediate_height <= MAX_INTERMEDIATE_HEIGHT`,
 /// horizontal source span `<= MAX_INTERMEDIATE_HEIGHT`, and `pred_ptr` valid for writes of
 /// `w * h` contiguous `i32` elements.
@@ -907,7 +912,7 @@ unsafe fn block_inter_predict_scaled_strided_avx2(
     max_val: i32,
     pred_ptr: *mut i32,
 ) {
-    debug_assert!(w == 4 || w.is_multiple_of(8));
+    debug_assert!(matches!(w, 4 | 8 | 16 | 32 | 64));
     debug_assert!(w <= MAX_BLOCK_DIM && h <= MAX_BLOCK_DIM);
     debug_assert!(intermediate_height <= MAX_INTERMEDIATE_HEIGHT);
     debug_assert!(ref_stride >= ref_width);

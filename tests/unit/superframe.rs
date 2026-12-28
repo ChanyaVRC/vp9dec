@@ -12,7 +12,7 @@ fn build_index_1byte(frame_sizes: &[u8]) -> Vec<u8> {
 #[test]
 fn passes_through_data_with_no_superframe_marker() {
     let data = [1u8, 2, 3, 4, 5];
-    assert_eq!(split_superframe(&data), vec![&data[..]]);
+    assert_eq!(split_superframe(&data), Ok(vec![&data[..]]));
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn splits_a_two_frame_superframe() {
     // frame 0 = data[0..3] (size 3), frame 1 = data[3..5] (size 2)
     data.extend(build_index_1byte(&[3, 2]));
 
-    let frames = split_superframe(&data);
+    let frames = split_superframe(&data).expect("valid 2-frame superframe");
     assert_eq!(frames, vec![&[0xAA, 0xBB, 0xCC][..], &[0xDD, 0xEE][..]]);
 }
 
@@ -38,31 +38,47 @@ fn splits_a_four_frame_superframe_matching_the_intra_only_vector_layout() {
     data.extend_from_slice(&f3);
     data.extend(build_index_1byte(&[3, 5, 7, 2]));
 
-    let frames = split_superframe(&data);
+    let frames = split_superframe(&data).expect("valid 4-frame superframe");
     assert_eq!(frames, vec![&f0[..], &f1[..], &f2[..], &f3[..]]);
 }
 
 #[test]
-fn rejects_index_whose_leading_and_trailing_marker_bytes_disagree() {
+fn passes_through_single_frame_when_leading_and_trailing_marker_bytes_disagree() {
     let mut data = vec![0xAAu8, 0xBB, 0xCC];
     // Trailing marker (0xc0: frame_size_length=1, num_frames=1) puts the index start
     // right before the leading byte below, which deliberately doesn't repeat 0xc0.
     data.push(0x00);
     data.push(3);
     data.push(0xc0);
-    assert_eq!(split_superframe(&data), vec![&data[..]]);
+    assert_eq!(split_superframe(&data), Ok(vec![&data[..]]));
 }
 
 #[test]
 fn rejects_index_whose_declared_sizes_overflow_the_payload() {
     let mut data = vec![0xAAu8, 0xBB, 0xCC];
     data.extend(build_index_1byte(&[100])); // claims a 100-byte frame; payload is only 3 bytes
-    assert_eq!(split_superframe(&data), vec![&data[..]]);
+    assert_eq!(split_superframe(&data), Err(DecodeError::TruncatedFrame));
+}
+
+#[test]
+fn rejects_truncated_multi_frame_superframe_payload() {
+    // Frame 0 claims 4 bytes, frame 1 claims 6 bytes, but payload only has 7 bytes total.
+    let mut data = vec![0x11u8; 7];
+    data.extend(build_index_1byte(&[4, 6]));
+    assert_eq!(split_superframe(&data), Err(DecodeError::TruncatedFrame));
+}
+
+#[test]
+fn rejects_index_with_unindexed_trailing_payload_bytes() {
+    // Payload is 10 bytes, but the matching superframe index only accounts for 5 bytes.
+    let mut data = vec![0x22u8; 10];
+    data.extend(build_index_1byte(&[5]));
+    assert_eq!(split_superframe(&data), Err(DecodeError::TruncatedFrame));
 }
 
 #[test]
 fn treats_too_short_a_buffer_as_a_single_frame() {
     // Last byte looks like a marker, but the buffer is far too short for the claimed index.
-    let data = [0xffu8];
-    assert_eq!(split_superframe(&data), vec![&data[..]]);
+    let data = [0xc0u8];
+    assert_eq!(split_superframe(&data), Ok(vec![&data[..]]));
 }

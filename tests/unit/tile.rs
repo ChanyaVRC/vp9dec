@@ -173,3 +173,97 @@ fn invalid_tile_size_is_rejected() {
     let err = decoder.decode_tiles(&buf).unwrap_err();
     assert_eq!(err, TileError::InvalidTileSize);
 }
+
+#[test]
+fn available_tile_workers_is_capped_at_max_tile_workers() {
+    let default_workers = parallel::available_tile_workers();
+    assert!(
+        (1..=parallel::MAX_TILE_WORKERS).contains(&default_workers),
+        "default worker count {default_workers} must be within 1..={}",
+        parallel::MAX_TILE_WORKERS
+    );
+
+    #[cfg(feature = "test-support")]
+    {
+        struct ResetForceTileWorkers;
+        impl Drop for ResetForceTileWorkers {
+            fn drop(&mut self) {
+                FORCE_TILE_WORKERS.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let _guard = ResetForceTileWorkers;
+        FORCE_TILE_WORKERS.store(64, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            parallel::available_tile_workers(),
+            parallel::MAX_TILE_WORKERS
+        );
+        FORCE_TILE_WORKERS.store(3, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(parallel::available_tile_workers(), 3);
+    }
+}
+
+#[test]
+fn detach_strip_releases_oversized_sub_mvs_and_keeps_modest_capacity() {
+    let mut grid = MiGrid::new(0, 0);
+    grid.sub_mvs.reserve(64);
+    grid.sub_mvs.push([[Mv::default(); 3]; 2]);
+    let modest_cap = grid.sub_mvs.capacity();
+    assert!((64..=4096).contains(&modest_cap));
+    grid.detach_strip();
+    assert!(grid.sub_mvs.is_empty());
+    assert_eq!(grid.sub_mvs.capacity(), modest_cap);
+
+    grid.sub_mvs.reserve(5000);
+    grid.sub_mvs.push([[Mv::default(); 3]; 2]);
+    assert!(grid.sub_mvs.capacity() > 4096);
+    grid.detach_strip();
+    assert!(grid.sub_mvs.is_empty());
+    assert_eq!(grid.sub_mvs.capacity(), 0);
+}
+
+#[test]
+fn decode_tiles_parallel_preserves_surplus_workers_across_uneven_chunks() {
+    // 1024x64 (16 SB64 columns) with 4 tile columns (4 SB64s per tile), decoded with
+    // max_workers = 3 so chunk 1 uses 3 workers and chunk 2 uses 1 worker. All 3 workers
+    // must remain parked in `worker_pool` rather than dropping the 2 unused workers.
+    let mut header = minimal_header(1024, 64);
+    header.tile_cols_log2 = 2;
+    let compressed = minimal_compressed_header();
+
+    let encode_tile = || {
+        let mut enc = BoolEncoder::new();
+        for sb_col in 0..4 {
+            // 64x64 PARTITION_NONE: bit 0 = false at KF_PARTITION_PROBS[12][0].
+            enc.write_bool(false, KF_PARTITION_PROBS[12][0]);
+            let skip_ctx = usize::from(sb_col != 0);
+            enc.write_bool(true, CompressedHeaderProbs::default().skip_prob[skip_ctx]);
+            enc.write_bool(
+                false,
+                KF_Y_MODE_PROBS[DC_PRED as usize][DC_PRED as usize][0],
+            );
+            enc.write_bool(false, KF_UV_MODE_PROBS[DC_PRED as usize][0]);
+        }
+        enc.finish()
+    };
+
+    let tile = encode_tile();
+    let mut data = Vec::new();
+    for i in 0..4 {
+        if i < 3 {
+            data.extend_from_slice(&(tile.len() as u32).to_be_bytes());
+        }
+        data.extend_from_slice(&tile);
+    }
+
+    let mut decoder = TileDecoder::new(&header, header.color_config.unwrap(), &compressed);
+    let mut thread_pool = crate::thread_pool::ThreadPool::new();
+    let mut worker_pool = Vec::new();
+    decoder
+        .decode_tiles_parallel(&data, 4, 3, Some(&mut thread_pool), Some(&mut worker_pool))
+        .expect("4-tile parallel decode with 3 workers should succeed");
+    assert_eq!(
+        worker_pool.len(),
+        3,
+        "surplus parked workers from chunk 1 must be preserved after shorter trailing chunk 2"
+    );
+}

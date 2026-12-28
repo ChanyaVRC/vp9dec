@@ -201,12 +201,6 @@ pub struct PersistentState {
     pub segmentation: SegFeaturePersist,
 }
 
-impl PersistentState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 /// A parsed uncompressed frame header.
 // `New` is the overwhelmingly common path and is consumed immediately by the decoder; boxing it
 // would add one heap allocation to every newly decoded frame merely to shrink this transient enum.

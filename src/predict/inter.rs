@@ -406,7 +406,7 @@ fn block_inter_predict_into_plane(
     let src = RefBuf::from_ref_plane(ref_plane);
 
     #[cfg(target_arch = "x86_64")]
-    if (w == 4 || w.is_multiple_of(8))
+    if matches!(w, 4 | 8 | 16 | 32 | 64)
         && crate::simd::avx2_enabled()
         && try_inter_predict_avx2(src, dst, dst_origin, region, cfg)
     {

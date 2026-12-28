@@ -205,29 +205,35 @@ impl Plane {
         }
     }
 
-    /// Reuses a pooled whole-frame working plane for `(width, height)` when its backing capacity
-    /// fits within `[width * height, max_keep_elems]`, avoiding reallocations across multi-layer
-    /// SVC while releasing oversized buffers after a permanent down-resize.
-    pub(crate) fn try_reuse_working(
-        &mut self,
+    /// Returns whether this pooled whole-frame working plane has backing capacity inside
+    /// `[width * height, max_keep_elems]` so it can be reused without reallocation or retaining
+    /// an oversized buffer after a permanent down-resize.
+    pub(crate) fn can_reuse_working(
+        &self,
         width: usize,
         height: usize,
         max_keep_elems: usize,
     ) -> bool {
-        let PlaneStorage::Owned(data) = &mut self.storage else {
+        let PlaneStorage::Owned(data) = &self.storage else {
             return false;
         };
         let need = width * height;
-        if data.capacity() >= need && data.capacity() <= max_keep_elems.max(need) {
-            self.width = width;
-            self.height = height;
-            self.stride = width;
-            self.x0 = 0;
-            data.resize(need, 0);
-            true
-        } else {
-            false
-        }
+        data.capacity() >= need && data.capacity() <= max_keep_elems.max(need)
+    }
+
+    /// Resizes a pooled whole-frame working plane to `(width, height)` in place.
+    /// Callers must check [`Self::can_reuse_working`] on every plane in the set first so a
+    /// mismatch on one plane cannot mutate sibling planes still parked in the pool.
+    pub(crate) fn reuse_working(&mut self, width: usize, height: usize) {
+        let PlaneStorage::Owned(data) = &mut self.storage else {
+            panic!("Plane::reuse_working called on a BorrowedStrip plane");
+        };
+        let need = width * height;
+        self.width = width;
+        self.height = height;
+        self.stride = width;
+        self.x0 = 0;
+        data.resize(need, 0);
     }
 
     /// Raw pointer to pixel `(self.x0, 0)` (works for both owned and borrowed-strip planes without
@@ -510,11 +516,6 @@ impl RefPlane {
     #[inline]
     pub fn stride(&self) -> usize {
         self.stride
-    }
-
-    #[inline]
-    pub fn data(&self) -> &RefPlaneData {
-        &self.data
     }
 
     #[inline]
