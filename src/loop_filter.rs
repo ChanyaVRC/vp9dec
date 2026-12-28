@@ -68,7 +68,7 @@ const LF_PARALLEL_MIN_MI: u64 = 4096;
 /// Test-only knob: forces [`loop_filter_frame`] down the sequential path even when the intra-plane
 /// wavefront would engage, so `tests/loop_filter_parallel_test.rs` can assert the parallel and
 /// sequential loop filter of a real decode are byte-identical. Compiled only for test builds (the
-/// self-referential `test-support` dev-dependency), mirroring `tile::FORCE_SEQUENTIAL_TILES`.
+/// self-referential `test-support` dev-dependency), mirroring `tile::FORCE_TILE_WORKERS`.
 #[cfg(feature = "test-support")]
 pub static FORCE_SEQUENTIAL_LOOP_FILTER: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -494,13 +494,12 @@ const MAX_LF_WAVEFRONT_THREADS: usize = 8;
 /// processes a round-robin subset of superblock rows, in the spec's per-plane order (vertical
 /// then horizontal pass per superblock), advancing through plane 0, then 1, then 2.
 ///
-/// Uses `pool` (persistent worker threads owned by [`crate::Decoder`]) when supplied, falling
-/// back to `std::thread::scope` for standalone callers/tests.
+/// Uses `pool` (persistent worker threads owned by [`crate::Decoder`]).
 fn wavefront_filter_planes(
     planes: &mut [Plane; 3],
     ctx: &LoopFilterContext<'_>,
     n_threads: usize,
-    pool: Option<&mut crate::thread_pool::ThreadPool>,
+    pool: &mut crate::thread_pool::ThreadPool,
 ) {
     #[cfg(feature = "test-support")]
     WAVEFRONT_INVOCATIONS.fetch_add(1, Ordering::Relaxed);
@@ -578,16 +577,7 @@ fn wavefront_filter_planes(
         DropGuard::dismiss(guard);
     };
 
-    if let Some(pool) = pool {
-        pool.parallel_for(n_threads, run_worker);
-    } else {
-        std::thread::scope(|s| {
-            for t in 1..n_threads {
-                s.spawn(move || run_worker(t));
-            }
-            run_worker(0);
-        });
-    }
+    pool.parallel_for(n_threads, run_worker);
 }
 
 /// Frame-wide entry point for spec §8.8 "Loop filter process".
@@ -601,7 +591,7 @@ pub(crate) fn loop_filter_frame_with_pool(
     geom: LoopFilterFrameGeom,
     lf: &LoopFilterParams,
     seg: &SegmentationParams,
-    mut pool: Option<&mut crate::thread_pool::ThreadPool>,
+    pool: &mut crate::thread_pool::ThreadPool,
 ) {
     let LoopFilterFrameGeom {
         mi_cols,
@@ -659,10 +649,7 @@ pub(crate) fn loop_filter_frame_with_pool(
     // so running wavefront tasks sequentially on one thread would deadlock once `sb_row >= n_threads`.
     // Ensure the pool actually has `n_threads - 1` live workers before entering the wavefront;
     // if thread spawning fails (e.g. OS thread limit), fall back cleanly to `loop_filter_plane`.
-    let can_wavefront = n_threads > 1
-        && pool
-            .as_deref_mut()
-            .is_none_or(|p| p.ensure_workers(n_threads - 1));
+    let can_wavefront = n_threads > 1 && pool.ensure_workers(n_threads - 1);
 
     if !can_wavefront {
         for (plane_idx, plane) in planes.iter_mut().enumerate() {

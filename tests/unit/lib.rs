@@ -311,3 +311,82 @@ fn error_types_implement_display_and_std_error_source() {
     assert!(!DecodeError::MissingReferenceFrame.to_string().is_empty());
     assert!(!IvfError::BadSignature.to_string().is_empty());
 }
+
+#[test]
+fn profile3_truncated_show_existing_frame_is_rejected() {
+    let make_ref = |val: u8| {
+        Arc::new(RefFrameData {
+            width: 8,
+            height: 8,
+            subsampling_x: 1,
+            subsampling_y: 1,
+            bit_depth: 8,
+            y: framebuffer::RefPlane::from_u8_cropped(8, 8, vec![val; 64]),
+            u: framebuffer::RefPlane::from_u8_cropped(4, 4, vec![128; 16]),
+            v: framebuffer::RefPlane::from_u8_cropped(4, 4, vec![128; 16]),
+        })
+    };
+
+    let mut decoder = Decoder::new();
+    decoder
+        .dpb
+        .update_and_recycle(1 << 2, &make_ref(22), |_| {});
+    decoder
+        .dpb
+        .update_and_recycle(1 << 3, &make_ref(33), |_| {});
+
+    // 0xBD = 0b10_1_1_0_1_01: frame_marker=2, profile=3, reserved_zero=0, show_existing=1,
+    // top 2 bits of frame_to_show_map_idx = 0b01. The 9th bit lives in byte 1, so 1 byte is
+    // truncated and must not silently zero-fill slot 2.
+    assert_eq!(
+        decoder.decode_frame(&[0xBD]),
+        Err(DecodeError::TruncatedFrame)
+    );
+
+    // Providing the 2nd byte completes the 9-bit header: bit 7 == 0 -> slot 2, bit 7 == 1 -> slot 3.
+    let shown2 = decoder
+        .decode_frame(&[0xBD, 0x00])
+        .expect("complete 2-byte profile-3 show_existing_frame for slot 2");
+    assert_eq!(shown2[0].frame.as_ref().unwrap().y.as_u8(), &[22u8; 64]);
+
+    let shown3 = decoder
+        .decode_frame(&[0xBD, 0x80])
+        .expect("complete 2-byte profile-3 show_existing_frame for slot 3");
+    assert_eq!(shown3[0].frame.as_ref().unwrap().y.as_u8(), &[33u8; 64]);
+
+    // Profile 0 show_existing_frame is 8 bits (1 byte) and remains valid: 0b10_0_0_1_010 = 0x8A -> slot 2.
+    let shown_p0 = decoder
+        .decode_frame(&[0x8A])
+        .expect("complete 1-byte profile-0 show_existing_frame for slot 2");
+    assert_eq!(shown_p0[0].frame.as_ref().unwrap().y.as_u8(), &[22u8; 64]);
+}
+
+#[test]
+fn take_matching_planes_does_not_corrupt_luma_when_chroma_mismatches() {
+    let mut decoder = Decoder::new();
+    // Pool a 1280x720 4:2:0 working buffer set (SB-padded: Y=1280x768, UV=640x384).
+    decoder.plane_pool.push([
+        framebuffer::Plane::new(1280, 768),
+        framebuffer::Plane::new(640, 384),
+        framebuffer::Plane::new(640, 384),
+    ]);
+
+    // Request a 640x720 4:4:4 working set (Y=640x768 fits Y's capacity, UV=640x768 exceeds UV's).
+    assert!(decoder.take_matching_planes(640, 768, 640, 768).is_none());
+
+    // The pooled 4:2:0 entry must remain intact (luma not mutated to 640x768).
+    assert_eq!(decoder.plane_pool.len(), 1);
+    assert_eq!(
+        plane_set_geom(&decoder.plane_pool[0]),
+        ((1280, 1280 * 768), (640, 640 * 384))
+    );
+
+    // A subsequent exact-match 1280x720 4:2:0 request must still hit the pooled set.
+    let reused = decoder
+        .take_matching_planes(1280, 768, 640, 384)
+        .expect("untouched 4:2:0 plane set should still match");
+    assert_eq!(
+        plane_set_geom(&reused),
+        ((1280, 1280 * 768), (640, 640 * 384))
+    );
+}

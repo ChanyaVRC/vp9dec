@@ -492,12 +492,16 @@ impl Decoder {
         let max_y = max_y.max(y_w * y_h);
         let max_uv = max_uv.max(uv_w * uv_h);
         for idx in 0..self.plane_pool.len() {
-            let p = &mut self.plane_pool[idx];
-            if p[0].try_reuse_working(y_w, y_h, max_y)
-                && p[1].try_reuse_working(uv_w, uv_h, max_uv)
-                && p[2].try_reuse_working(uv_w, uv_h, max_uv)
+            let p = &self.plane_pool[idx];
+            if p[0].can_reuse_working(y_w, y_h, max_y)
+                && p[1].can_reuse_working(uv_w, uv_h, max_uv)
+                && p[2].can_reuse_working(uv_w, uv_h, max_uv)
             {
-                return Some(self.plane_pool.swap_remove(idx));
+                let mut planes = self.plane_pool.swap_remove(idx);
+                planes[0].reuse_working(y_w, y_h);
+                planes[1].reuse_working(uv_w, uv_h);
+                planes[2].reuse_working(uv_w, uv_h);
+                return Some(planes);
             }
         }
         None
@@ -760,7 +764,7 @@ impl Decoder {
     /// `last_color_config`, or `PrevSegmentIds`).
     pub fn decode_frame(&mut self, chunk: &[u8]) -> Result<Vec<DecodedFrame>, DecodeError> {
         let mut decoded = Vec::new();
-        for frame_data in superframe::split_superframe(chunk) {
+        for frame_data in superframe::split_superframe(chunk)? {
             decoded.push(self.decode_one_frame(frame_data)?);
         }
         // Spec §5.26 permits a superframe to produce multiple output frames ("it is also legal
@@ -900,6 +904,9 @@ impl Decoder {
             let _t = bench_timing::StageTimer::start(bench_timing::Stage::HeaderParse);
             parse_uncompressed_header(frame_data, &self.persist)?
         };
+        if consumed > frame_data.len() {
+            return Err(DecodeError::TruncatedFrame);
+        }
         let header = match parsed {
             FrameHeader::New(h) => h,
             FrameHeader::ShowExistingFrame {
@@ -1125,12 +1132,11 @@ fn frame_context_reset(
     }
 }
 
-/// `refresh_probs()` (spec §6.1.2): the frame context to save back after a frame's decode --
+/// `refresh_probs()` (spec §6.1.2): backward probability adaptation after tile decode --
 /// a pure function of the frame's header, the pre-forward-update starting probabilities
 /// (`load_probs`' value), the parsed compressed header, the tile decode's adaptation counts,
-/// and the previous frame's type (spec §8.4.3's updateFactor). Backward adaptation runs only
-/// when neither error_resilient_mode nor frame_parallel_decoding_mode is set; otherwise the
-/// post-forward-update probabilities are saved as-is.
+/// and the previous frame's type (spec §8.4.3's updateFactor). Only called when
+/// `refresh_frame_context && !error_resilient_mode && !frame_parallel_decoding_mode`.
 fn refresh_probs(
     header: &header::NewFrameHeader,
     starting_probs: FrameContext,
@@ -1138,45 +1144,42 @@ fn refresh_probs(
     counts: &counts::Counts,
     last_frame_type: Option<FrameType>,
 ) -> FrameContext {
-    if !header.error_resilient_mode && !header.frame_parallel_decoding_mode {
-        // load_probs( frame_context_idx ): restore all tables except tx_probs/skip_prob
-        // to their pre-forward-update value (starting_probs). tx_probs/skip_prob are
-        // left at their post-forward-update value from compressed_header(). The two
-        // fields are copied aside (24B + 3B) before moving starting_probs into working,
-        // rather than cloning the whole multi-KB struct just to overwrite most of it.
-        let pre_update_tx_probs = starting_probs.tx_probs;
-        let pre_update_skip_prob = starting_probs.skip_prob;
-        let mut working = starting_probs;
-        working.tx_probs = compressed.probs.tx_probs;
-        working.skip_prob = compressed.probs.skip_prob;
+    debug_assert!(!header.error_resilient_mode && !header.frame_parallel_decoding_mode);
+    // load_probs( frame_context_idx ): restore all tables except tx_probs/skip_prob
+    // to their pre-forward-update value (starting_probs). tx_probs/skip_prob are
+    // left at their post-forward-update value from compressed_header(). The two
+    // fields are copied aside (24B + 3B) before moving starting_probs into working,
+    // rather than cloning the whole multi-KB struct just to overwrite most of it.
+    let pre_update_tx_probs = starting_probs.tx_probs;
+    let pre_update_skip_prob = starting_probs.skip_prob;
+    let mut working = starting_probs;
+    working.tx_probs = compressed.probs.tx_probs;
+    working.skip_prob = compressed.probs.skip_prob;
 
-        // Spec §8.4.3: determining updateFactor.
-        let update_factor = if header.frame_is_intra {
-            112
-        } else if last_frame_type == Some(FrameType::KeyFrame) {
-            128
-        } else {
-            112
-        };
-        adapt_coef_probs(&mut working.coef_probs, counts, update_factor);
-
-        if !header.frame_is_intra {
-            // load_probs2( frame_context_idx ): also restore tx_probs/skip_prob to
-            // their pre-forward-update value before applying adapt_noncoef_probs.
-            working.tx_probs = pre_update_tx_probs;
-            working.skip_prob = pre_update_skip_prob;
-            adapt_noncoef_probs(
-                &mut working,
-                counts,
-                header.interpolation_filter,
-                compressed.tx_mode,
-                header.allow_high_precision_mv,
-            );
-        }
-        working
+    // Spec §8.4.3: determining updateFactor.
+    let update_factor = if header.frame_is_intra {
+        112
+    } else if last_frame_type == Some(FrameType::KeyFrame) {
+        128
     } else {
-        (*compressed.probs).clone()
+        112
+    };
+    adapt_coef_probs(&mut working.coef_probs, counts, update_factor);
+
+    if !header.frame_is_intra {
+        // load_probs2( frame_context_idx ): also restore tx_probs/skip_prob to
+        // their pre-forward-update value before applying adapt_noncoef_probs.
+        working.tx_probs = pre_update_tx_probs;
+        working.skip_prob = pre_update_skip_prob;
+        adapt_noncoef_probs(
+            &mut working,
+            counts,
+            header.interpolation_filter,
+            compressed.tx_mode,
+            header.allow_high_precision_mv,
+        );
     }
+    working
 }
 
 #[cfg(test)]

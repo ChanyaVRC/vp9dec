@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use vp9dec::ivf::IvfReader;
-use vp9dec::{Decoder, Frame};
+use vp9dec::{Decoder, Frame, PlaneData};
 
 fn main() {
     let vectors_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -164,25 +164,33 @@ fn write_png(frame: &Frame, out_path: &Path) {
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", out_path.display()));
 }
 
-/// Converts YUV420 to RGB using BT.601 (limited range, `Y' = 1.164*(Y-16)` family).
-/// 4:2:0 chroma is upsampled using nearest neighbor (`x/2, y/2`).
+/// Converts YUV (4:2:0, 4:2:2, 4:4:0, or 4:4:4; 8/10/12-bit) to 8-bit RGB using BT.601
+/// (limited range, `Y' = 1.164*(Y-16)` family). Subsampled chroma is upsampled using nearest
+/// neighbor (`x >> subsampling_x, y >> subsampling_y`), and 10/12-bit samples are shifted down
+/// to 8-bit for PNG output.
 fn yuv_to_rgb_bt601(frame: &Frame) -> Vec<u8> {
     let w = frame.width as usize;
     let h = frame.height as usize;
-    let uv_w = w.div_ceil(2);
-    // This example only ever writes 8-bit RGB PNGs, so 10/12-bit input isn't handled here.
-    let y_plane = frame.y.as_u8();
-    let u_plane = frame.u.as_u8();
-    let v_plane = frame.v.as_u8();
+    let sub_x = frame.subsampling_x as usize;
+    let sub_y = frame.subsampling_y as usize;
+    let uv_w = (w + sub_x) >> sub_x;
+    let shift = frame.bit_depth.saturating_sub(8);
+    let sample_u8 = |plane: &PlaneData, idx: usize| -> f32 {
+        match plane {
+            PlaneData::U8(v) => v[idx] as f32,
+            PlaneData::U16(v) => (v[idx] >> shift) as f32,
+        }
+    };
 
     let mut rgb = vec![0u8; w * h * 3];
     for y in 0..h {
+        let cy = y >> sub_y;
         for x in 0..w {
-            let y_val = y_plane[y * w + x] as f32;
-            let cx = x / 2;
-            let cy = y / 2;
-            let u_val = u_plane[cy * uv_w + cx] as f32;
-            let v_val = v_plane[cy * uv_w + cx] as f32;
+            let y_val = sample_u8(&frame.y, y * w + x);
+            let cx = x >> sub_x;
+            let uv_idx = cy * uv_w + cx;
+            let u_val = sample_u8(&frame.u, uv_idx);
+            let v_val = sample_u8(&frame.v, uv_idx);
 
             let yy = 1.164 * (y_val - 16.0);
             let cb = u_val - 128.0;
@@ -349,6 +357,59 @@ mod tests {
         assert_eq!(&png[0..8], &PNG_SIGNATURE);
         // Ends with an IEND chunk.
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+    }
+
+    #[test]
+    fn yuv_to_rgb_handles_444_subsampling_without_cropping_chroma() {
+        // 2x2 4:4:4 frame: neutral gray everywhere except bottom-right pixel (1,1) has high Cr.
+        let frame = Frame {
+            width: 2,
+            height: 2,
+            bit_depth: 8,
+            subsampling_x: 0,
+            subsampling_y: 0,
+            y: PlaneData::U8(vec![128; 4]),
+            u: PlaneData::U8(vec![128; 4]),
+            v: PlaneData::U8(vec![128, 128, 128, 220]),
+        };
+        let rgb = yuv_to_rgb_bt601(&frame);
+        // Pixels (0,0), (1,0), (0,1) have V=128 (neutral gray: R == G == B).
+        for px in 0..3 {
+            assert_eq!(rgb[px * 3], rgb[px * 3 + 1]);
+            assert_eq!(rgb[px * 3 + 1], rgb[px * 3 + 2]);
+        }
+        // Pixel (1,1) has V=220, so R must be distinctly higher than G and B.
+        assert!(rgb[9] > rgb[10] + 100);
+    }
+
+    #[test]
+    fn yuv_to_rgb_handles_10bit_and_12bit_u16_planes() {
+        for (bit_depth, sub_x, sub_y) in [(10u8, 1u32, 1u32), (12u8, 0u32, 0u32)] {
+            let shift = bit_depth - 8;
+            let uv_w = (2 + sub_x as usize) >> sub_x;
+            let uv_h = (2 + sub_y as usize) >> sub_y;
+            let frame_hbd = Frame {
+                width: 2,
+                height: 2,
+                bit_depth,
+                subsampling_x: sub_x,
+                subsampling_y: sub_y,
+                y: PlaneData::U16(vec![128u16 << shift; 4]),
+                u: PlaneData::U16(vec![96u16 << shift; uv_w * uv_h]),
+                v: PlaneData::U16(vec![180u16 << shift; uv_w * uv_h]),
+            };
+            let frame_8bit = Frame {
+                width: 2,
+                height: 2,
+                bit_depth: 8,
+                subsampling_x: sub_x,
+                subsampling_y: sub_y,
+                y: PlaneData::U8(vec![128; 4]),
+                u: PlaneData::U8(vec![96; uv_w * uv_h]),
+                v: PlaneData::U8(vec![180; uv_w * uv_h]),
+            };
+            assert_eq!(yuv_to_rgb_bt601(&frame_hbd), yuv_to_rgb_bt601(&frame_8bit));
+        }
     }
 
     /// Test-only: reads back a deflate stream consisting solely of stored blocks

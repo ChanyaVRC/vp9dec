@@ -15,8 +15,8 @@ use common::encoder::{
     HEIGHT, SegSpec, WIDTH, assemble_frame, build_keyframe_compressed_header,
     build_keyframe_header, encode_keyframe_tile, header_size, kb,
 };
-use vp9dec::Decoder;
 use vp9dec::prob_tables::{DC_PRED, H_PRED, V_PRED};
+use vp9dec::{DecodeError, Decoder};
 
 /// One self-contained key frame (uncompressed header + compressed header + tile data),
 /// `WIDTH x HEIGHT` (16x16, a 2x2 grid of 8x8 blocks), with `y_modes[i]` as block `i`'s
@@ -124,5 +124,44 @@ fn single_frame_chunk_is_unaffected() {
     assert!(
         decoded[0].frame.is_some(),
         "the sole constituent's show_frame == 1 must still surface an output frame"
+    );
+}
+
+/// A truncated 2-frame superframe (complete frame A + partial frame B + matching superframe
+/// index declaring both full sizes) must return `TruncatedFrame`, not silently fall back to
+/// decoding only frame A.
+#[test]
+fn truncated_superframe_is_rejected_not_silently_dropped() {
+    let frame_a = build_keyframe_frame([DC_PRED; 4]);
+    let frame_b = build_keyframe_frame([V_PRED, V_PRED, H_PRED, H_PRED]);
+    let mut chunk = frame_a.clone();
+    chunk.extend_from_slice(&frame_b[..frame_b.len() / 2]);
+    chunk.extend(build_index_1byte(&[
+        u8::try_from(frame_a.len()).expect("frame A fits u8"),
+        u8::try_from(frame_b.len()).expect("frame B fits u8"),
+    ]));
+
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.decode_frame(&chunk),
+        Err(DecodeError::TruncatedFrame)
+    );
+}
+
+/// A matching superframe index whose declared sizes leave unindexed trailing payload bytes
+/// must return `TruncatedFrame` instead of silently discarding the trailing bytes.
+#[test]
+fn superframe_with_unindexed_trailing_bytes_is_rejected() {
+    let frame_a = build_keyframe_frame([DC_PRED; 4]);
+    let mut chunk = frame_a.clone();
+    chunk.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    chunk.extend(build_index_1byte(&[
+        u8::try_from(frame_a.len()).expect("frame A fits u8")
+    ]));
+
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.decode_frame(&chunk),
+        Err(DecodeError::TruncatedFrame)
     );
 }
